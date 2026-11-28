@@ -4,7 +4,7 @@
 //   v run examples/library.v
 //
 // A project that installed the package with vpm would import
-// `mahdir_ir.fluxdl.plan` and `mahdir_ir.fluxdl.link` instead.
+// `mahdirir.fluxdl.plan` and `mahdirir.fluxdl.link` instead.
 module main
 
 import fluxdl.link

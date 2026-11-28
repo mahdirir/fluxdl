@@ -6,8 +6,8 @@ for CLI flags see [CLI.md](CLI.md).
 ## Install
 
 ```powershell
-v install mahdir-ir.fluxdl                            # from vpm
-v install --git https://github.com/mahdir-ir/fluxdl   # from source
+v install mahdirir.fluxdl                            # from vpm
+v install --git https://github.com/mahdirir/fluxdl   # from source
 ```
 
 From inside another project, `v install` also records the dependency in that

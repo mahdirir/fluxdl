@@ -1,17 +1,15 @@
 # V module API
 
 fluxdl is a V package with twelve public modules. Install it with
-`v install mahdir-ir.fluxdl` and import any module by its last path component:
+`v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
-import mahdir_ir.fluxdl.plan
-import mahdir_ir.fluxdl.transfer
+import mahdirir.fluxdl.plan
+import mahdirir.fluxdl.transfer
 ```
 
-A git install (`v install --git https://github.com/mahdir-ir/fluxdl`) uses the
+A git install (`v install --git https://github.com/mahdirir/fluxdl`) uses the
 short prefix `fluxdl.*`. See [PACKAGE.md](PACKAGE.md) for installation details.
-Because the org name contains a hyphen, V normalizes it to an underscore in
-import paths: install `mahdir-ir.fluxdl`, write `mahdir_ir.fluxdl`.
 
 ## Conventions used by every module
 
@@ -27,7 +25,7 @@ import paths: install `mahdir-ir.fluxdl`, write `mahdir_ir.fluxdl`.
 ## plan — byte-range arithmetic
 
 ```v
-import mahdir_ir.fluxdl.plan
+import mahdirir.fluxdl.plan
 ```
 
 Pure functions, no sockets.
@@ -68,7 +66,7 @@ where it happens. `covers` is inclusive at both ends, like the header.
 ## link — addresses and filenames
 
 ```v
-import mahdir_ir.fluxdl.link
+import mahdirir.fluxdl.link
 ```
 
 Pure text: what an address means, and what to call the file it produces.
@@ -113,7 +111,7 @@ with `_`, and returns `'download'` when nothing survives. `suggest` returns
 ## session — the queue on disk
 
 ```v
-import mahdir_ir.fluxdl.session
+import mahdirir.fluxdl.session
 ```
 
 The aria2 `--save-session` flat format: one URL line, option lines with a
@@ -152,7 +150,7 @@ all, and "not there" is a state the caller recovers from by starting empty.
 ## transfer — the manager
 
 ```v
-import mahdir_ir.fluxdl.transfer
+import mahdirir.fluxdl.transfer
 ```
 
 The engine half: decide which bytes to fetch, fetch them, count what came
@@ -241,7 +239,7 @@ responses are remembered and replayed. A malformed URL is
 ## transports — scheme registry
 
 ```v
-import mahdir_ir.fluxdl.transports
+import mahdirir.fluxdl.transports
 ```
 
 The one place where URL schemes map to `transfer.Fetcher` implementations.
@@ -272,7 +270,7 @@ the three-step transport recipe.
 ## ftp — whole-file FTP
 
 ```v
-import mahdir_ir.fluxdl.ftp
+import mahdirir.fluxdl.ftp
 ```
 
 A `transfer.Fetcher` backed by V's `net.ftp` client. `net.ftp` exposes
@@ -296,7 +294,7 @@ failure, login failure, GET failure, and `ftp: no cached body for …` when
 ## sftp — whole-file SFTP
 
 ```v
-import mahdir_ir.fluxdl.sftp
+import mahdirir.fluxdl.sftp
 ```
 
 An SFTP `transfer.Fetcher`. V has no SSH library, so this shells out to the
@@ -324,7 +322,7 @@ probe.
 ## checksum — verify what arrived
 
 ```v
-import mahdir_ir.fluxdl.checksum
+import mahdirir.fluxdl.checksum
 ```
 
 md5/sha1/sha256 over bytes or a completed file. A checksum is only useful when
@@ -351,7 +349,7 @@ algorithm by length (32 → md5, 40 → sha1, 64 → sha256); any other length i
 ## metalink — files, URLs and hashes
 
 ```v
-import mahdir_ir.fluxdl.metalink
+import mahdirir.fluxdl.metalink
 ```
 
 The useful subset of a Metalink 4 document: files, their URLs and their
@@ -379,7 +377,7 @@ then sha1, then md5 when it turns a Metalink into downloads.
 ## util — shared validators
 
 ```v
-import mahdir_ir.fluxdl.util
+import mahdirir.fluxdl.util
 ```
 
 Small validators used by the CLI, RPC and HTTP layers. One implementation of
@@ -404,7 +402,7 @@ not on the contents; it guards the RPC secret on every request.
 ## torrent — bencode to seeding
 
 ```v
-import mahdir_ir.fluxdl.torrent
+import mahdirir.fluxdl.torrent
 ```
 
 Bencode, `.torrent` metadata, HTTP trackers, the peer wire protocol,
@@ -529,7 +527,7 @@ request messages up to 1 MiB from a file handle shared across peer threads.
 ## rpc — the JSON-RPC daemon
 
 ```v
-import mahdir_ir.fluxdl.rpc
+import mahdirir.fluxdl.rpc
 ```
 
 The aria2 JSON-RPC subset Fluxget already calls: same loopback HTTP shape,
@@ -545,7 +543,7 @@ real definition of done; the wire quirks are recorded in
 | `Manager` | the queue, settings, caches and worker state (mutex-guarded) |
 | `new_manager(secret, session_path) &Manager` | empty queue with aria2-like defaults |
 | `Handler` | serves `POST /jsonrpc`; `handle(req) http.Response` |
-| `serve(addr, secret, session_path)` | restore, mark ready, supervise, block on loopback |
+| `serve(addr, secret, session_path, no_torrent)` | restore, mark ready, supervise, block on loopback; `no_torrent` rejects `addTorrent`/`addMagnet` |
 | `handle_payload(raw string) string` | answer one JSON-RPC body |
 | `supervise()` | restart stalled downloads per `supervisor-interval` / `stall-timeout` |
 | `is_ready() bool` | readiness after session restore |
