@@ -74,6 +74,7 @@ secret is a bearer token, and this is not a public API.
 | `--addr <host:port>` | listen address | `127.0.0.1:9009` |
 | `--secret <token>` | required leading `token:` argument | `FLUXDL_SECRET` |
 | `--session <path>` | flat session file (aria2-compatible shape) | `FLUXDL_SESSION`, else `~/.fluxdl/session` |
+| `--without-torrent` | reject `addTorrent`/`addMagnet` (`torrent support is disabled`) | off; also settable via `FLUXDL_NO_TORRENT=1` |
 
 ```powershell
 ./fluxdl.exe serve --addr 127.0.0.1:9009 --secret change-me --session D:/Downloads/fluxdl.session

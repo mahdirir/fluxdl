@@ -86,8 +86,8 @@ See [ADR-0001](ADR-0001-session-format-is-arias-not-ours.md).
 `rpc/` is a state machine plus a JSON encoder. It holds the queue and
 the settings document behind one mutex, and answers the `aria2.*` method names
 Fluxget actually calls. Those strings are a wire contract, not branding. Every numeric field on the wire is a string, and the
-leading `token:` argument is stripped before dispatch — including for
-`system.multicall`, whose inner calls do not repeat it.
+leading `token:` argument is stripped before dispatch. For
+`system.multicall` the token is carried by each inner call, not by the batch.
 
 Three details keep the hot paths cheap:
 

@@ -580,7 +580,7 @@ Stopped`, `getFiles/Uris/Servers/Peers`, `getOption`, `getGlobalStat`,
 `getVersion`, `getGlobalOption`, `listMethods`) are served from a response
 cache keyed by the secret-scrubbed request and invalidated on any queue or
 settings mutation; per-row status JSON is cached per download version.
-`system.multicall` fans out without repeating the token in inner calls.
+`system.multicall` fans out with the token on each inner call, stripped before dispatch.
 
 `supervise` loops every `supervisor-interval` seconds and re-queues downloads
 that have been `active` with zero progress longer than `stall-timeout`; either

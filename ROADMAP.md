@@ -140,6 +140,60 @@ Still open outside this repo: Fluxget's cut-over test. Documented non-goals:
 uTP and BitTorrent protocol encryption; OS-level daemon restart belongs to
 Fluxget.
 
+## Milestone 7 — RPC completeness ✅ DONE
+
+Finishes the wire Fluxget already speaks so the cut-over is a host/port change.
+Adds `forcePause`/`forcePauseAll`, `forceRemove`, `forceShutdown`,
+`purgeDownloadResult`, `changePosition` (POS_SET/POS_CUR/POS_END, bare-number
+result), `changeUri` (replace a download's mirror set), `getSessionInfo`
+(one id per daemon run), `system.listNotifications`, honest `getServers`
+(per-mirror rows instead of `[]`), base64 `addTorrent` blobs, and
+`--without-torrent` / `FLUXDL_NO_TORRENT` for deployments without a swarm
+sandbox.
+
+| | |
+|---|---|
+| **Adds** | force variants, queue reorder, mirror replacement, session id, notification list, mirror-derived servers, base64 torrents, torrent kill-switch |
+| **Proves** | `rpc_test.v` asserts each method's shape; `getUris` stays one-row-per-source (deliberate difference, see compat note) |
+| **Still absent** | `getPeers` stays `[]` for HTTP; torrent peer rows arrive with the peer-list milestone |
+
+## Milestone 8 — resilience and honesty (in progress)
+
+Retries, timeouts, throttling and HTTP fidelity — the aria2 options that decide
+whether a slow mirror ruins a queue.
+
+| | |
+|---|---|
+| **Adds** | `max-concurrent-downloads` gating (waiting vs active), `max-tries`/`retry-delay` already in the worker, `timeout`/`connect-timeout`/`lowest-speed-limit` plumbed to `net.http` `read_timeout`, per-download and global speed limits, `user-agent`/`referer`/custom `header`, cookie load/save (Mozilla format), `netrc` auth, `http-user`/`http-passwd`/`ftp-user`/`ftp-passwd`, proxy (`all-proxy`/`http-proxy`/`https-proxy`/`ftp-proxy`/`no-proxy` + env) via `net.http` `HttpProxy`, `dry-run`, `remote-time`, per-download `checksum=TYPE=DIGEST`, `--conf` config file, `--log` file, `--save-session-interval` autosave, `on-download-complete`/`on-download-error` event hooks (for AV scan) |
+| **Proves** | network-free tests for option parsing, throttle math, cookie/netrc parsing, parameterized-URI expansion, input-file decoding; live paths stay behind CLI/RPC |
+| **Still absent** | SOCKS proxy, TLS client-cert auth (`certificate`/`private-key`/`ca-certificate` flags) — V `net.http` surface, tracked not silently dropped |
+
+## Milestone 9 — performance
+
+What IDM proved: static splits waste connections; adaptive splits win.
+
+| | |
+|---|---|
+| **Adds** | dynamic segmentation (split the largest in-flight segment when a connection frees up), `split`/`min-split-size`/`max-connection-per-server` enforcement, `stream-piece-selector` (`default`/`inorder`/`random`/`geom` for preview), `uri-selector` (`inorder`/`feedback`/`adaptive`) + `server-stat-if/of/timeout` persistence, `reuse-uri`, disk cache to cut small-write I/O |
+| **Proves** | segment-rebalance unit tests on pure arithmetic; benchmark before/after on the existing 5,000-download harness |
+| **Still absent** | nothing planned — this milestone is arithmetic and accounting, the kind this repo tests well |
+
+## Milestone 10 — torrent and metalink depth
+
+| | |
+|---|---|
+| **Adds** | UDP tracker, web-seeding (BEP19), multi-tracker (`bt-tracker`/`bt-exclude-tracker`), DHT routing-table persistence (`dht.dat`/`dht6.dat` + `dht-entry-point`), LPD, `bt-max-peers`/`bt-request-peer-speed-limit`, `seed-ratio`/`seed-time`, `select-file`/`index-out` selective download, `bt-prioritize-piece`, `bt-save-metadata`/`bt-load-saved-metadata`/`bt-metadata-only`, `follow-torrent`/`follow-metalink` `mem`, Metalink 3.0 + `metalink-location`/`language`/`protocol`/`os` prefs + chunk-checksum validation mid-download + `.sig` save + `metalink-base-uri` |
+| **Proves** | tracker/parse tests stay offline; swarm tests behind env-gated ≤1 MiB cap like the existing 1 MiB suite |
+| **Still absent** | uTP and protocol encryption — documented non-goals, still need a sandbox boundary before default-on in the desktop app |
+
+## Milestone 11 — media and integration
+
+| | |
+|---|---|
+| **Adds** | HLS (`.m3u8`) and DASH (`.mpd`) fetchers behind `transports.Registry` (segment fetch + TS concat / MP4 init+segment assembly, quality/audio/subtitle pick, `.srt` export), `input-file` batch + parameterized-URI expansion + `force-sequential`, download categories, scheduler/queues (in Fluxget, not here), browser-extension handoff sketch (loopback POST, same secret model), remote-control shape |
+| **Proves** | playlist/manifest parsers + segment planners tested offline; one env-gated ≤1 MiB segment fetch proves the path |
+| **Still absent** | hoster/captcha plugins (JDownloader), DRM circumvention, site spider/grabber, video-site extractors (yt-dlp owns that) — will not implement |
+
 ## Where the priorities came from
 
 Read against Fluxget's own roadmap: aria2 feature parity is *not* the goal, and

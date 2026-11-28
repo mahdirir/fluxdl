@@ -23,6 +23,9 @@ pub struct Meta {
 pub:
 	length i64
 	ranges bool
+	// last_modified is the raw Last-Modified response header, if the server
+	// sent one. remote-time applies it to the finished file.
+	last_modified string
 }
 
 // Fetcher is the seam between the manager and the transport.
@@ -41,6 +44,20 @@ pub:
 	connections int
 	min_segment i64
 	cancel      &Cancel = unsafe { nil }
+	// timeout_sec bounds one HTTP response read; 0 keeps net.http's default.
+	timeout_sec int
+	// speed_limit caps bytes/sec for this download; 0 means unlimited.
+	speed_limit i64
+	user_agent  string
+	referer     string
+	// headers are extra `Name: value` request lines.
+	headers     []string
+	http_user   string
+	http_passwd string
+	// proxy is an http/https/socks5 URL; no_proxy is a comma list of
+	// hosts (or suffixes with a leading dot) that bypass it.
+	proxy    string
+	no_proxy string
 }
 
 // Cancel is a shared stop flag. Pause and remove call stop(); the transfer

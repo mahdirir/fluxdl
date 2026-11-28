@@ -44,8 +44,8 @@ fn usage() {
   fluxdl metalink <path>
       Print the files, URLs and hashes a Metalink document declares.
 
-  fluxdl serve [--addr 127.0.0.1:9009] [--secret token] [--session path]
-      Run the loopback JSON-RPC server that Fluxget talks to.
+  fluxdl serve [--addr 127.0.0.1:9009] [--secret token] [--session path] [--without-torrent]
+      Run the loopback JSON-RPC server that Fluxget talks to. --without-torrent disables addTorrent/addMagnet for deployments without a swarm sandbox.
 
   fluxdl --version
 ')
@@ -313,6 +313,7 @@ fn cmd_serve(args []string) {
 	mut addr := '127.0.0.1:9009'
 	mut secret := os.getenv('FLUXDL_SECRET')
 	mut session_path := os.getenv('FLUXDL_SESSION')
+	mut no_torrent := os.getenv('FLUXDL_NO_TORRENT') != ''
 	if session_path == '' {
 		// A user-owned directory, not the shared temp folder: another account
 		// must not be able to plant the session file this daemon trusts.
@@ -340,6 +341,9 @@ fn cmd_serve(args []string) {
 					session_path = args[i]
 				}
 			}
+			'--without-torrent' {
+				no_torrent = true
+			}
 			else {
 				eprintln('fluxdl: unknown serve option ${a}')
 				exit(1)
@@ -348,5 +352,5 @@ fn cmd_serve(args []string) {
 		i++
 	}
 	println('fluxdl ${rpc.version} listening on ${addr} (JSON-RPC POST /jsonrpc)')
-	rpc.serve(addr, secret, session_path)
+	rpc.serve(addr, secret, session_path, no_torrent)
 }

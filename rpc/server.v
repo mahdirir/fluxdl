@@ -62,8 +62,14 @@ fn url_token(url string) string {
 
 // serve blocks on addr with the given queue. Pass an addr bound to loopback,
 // because the secret is a bearer token and this is not a public API.
-pub fn serve(addr string, secret string, session_path string) {
+//
+// no_torrent disables addTorrent and addMagnet for deployments that have not
+// cleared a sandbox boundary for parsing untrusted swarm data in the caller's
+// process. Explicit CLI torrent commands are unaffected: typing the command is
+// the opt-in.
+pub fn serve(addr string, secret string, session_path string, no_torrent bool) {
 	mut manager := new_manager(secret, session_path)
+	manager.no_torrent = no_torrent
 	manager.restore_session()
 	manager.ready = true
 	go manager.supervise()

@@ -71,3 +71,10 @@ pub fn secure_equal(a string, b string) bool {
 	}
 	return diff == 0
 }
+
+// is_truthy parses aria2-style booleans: true/yes/1 (any case) are true,
+// everything else — including '' — is false.
+pub fn is_truthy(s string) bool {
+	v := s.trim_space().to_lower()
+	return v == 'true' || v == 'yes' || v == '1'
+}

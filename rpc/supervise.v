@@ -5,6 +5,49 @@ import fluxdl.transfer
 import fluxdl.util
 import time
 
+// slot_free reports whether another download may go active right now.
+fn (mut m Manager) slot_free() bool {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	return m.active_count_locked() < m.max_concurrent_locked()
+}
+
+// slot_free_for is the worker-side gate: the row itself may already be
+// counted active (restart path), so it gets a pass; otherwise the global
+// cap decides.
+fn (mut m Manager) slot_free_for(gid string) bool {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if gid in m.downloads && m.downloads[gid].status == 'active' {
+		return true
+	}
+	return m.active_count_locked() < m.max_concurrent_locked()
+}
+
+// active_count_locked counts active rows. Caller holds m.mu.
+fn (mut m Manager) active_count_locked() int {
+	mut n := 0
+	for gid in m.order {
+		if m.downloads[gid].status == 'active' {
+			n++
+		}
+	}
+	return n
+}
+
+// max_concurrent_locked reads max-concurrent-downloads. Caller holds m.mu.
+fn (mut m Manager) max_concurrent_locked() int {
+	n := util.int_or(m.options['max-concurrent-downloads'], 5)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
 pub fn (mut m Manager) supervise() {
 	interval := util.int_or(m.options['supervisor-interval'], 30)
 	timeout := util.int_or(m.options['stall-timeout'], 300)
@@ -30,9 +73,33 @@ pub fn (mut m Manager) supervise() {
 				stalled << gid
 			}
 		}
+		// Promote waiting rows while slots are free, in queue order.
+		cap := m.max_concurrent_locked()
+		mut active := m.active_count_locked()
+		mut to_start := []string{}
+		for gid in m.order {
+			if active >= cap {
+				break
+			}
+			d := m.downloads[gid]
+			if d.status == 'waiting' {
+				to_start << gid
+				active++
+			}
+		}
+		// Periodic session autosave, aria2's --save-session-interval.
+		save_interval := util.int_or(m.options['save-session-interval'], 0)
 		m.mu.unlock()
 		for gid in stalled {
 			m.restart_download(gid)
+		}
+		for gid in to_start {
+			if m.auto_start {
+				go m.run(gid)
+			}
+		}
+		if save_interval > 0 {
+			m.save_now()
 		}
 	}
 }
@@ -85,12 +152,20 @@ fn (m &Manager) fetcher_for(url string) &transfer.Fetcher {
 // notice records a human-readable event for the caller to drain.
 fn (mut m Manager) notice(text string) {
 	m.mu.lock()
+	m.notice_locked(text)
+	m.mu.unlock()
+}
+
+// notice_locked is notice's body for callers that already hold m.mu. V's
+// Mutex is not reentrant: calling notice() with the lock held deadlocks the
+// worker and every RPC status call after it, which is exactly the failure
+// the live cut-over test caught.
+fn (mut m Manager) notice_locked(text string) {
 	// Bounded: an untrusted client can generate failures indefinitely.
 	if m.notices.len >= 1024 {
 		m.notices = m.notices[1..]
 	}
 	m.notices << text
-	m.mu.unlock()
 }
 
 // drain_notices returns and clears the pending notices.
@@ -102,6 +177,27 @@ pub fn (mut m Manager) drain_notices() []string {
 	out := m.notices.clone()
 	m.notices.clear()
 	return out
+}
+
+// save_now writes the queue file without answering an RPC call.
+// Failures are recorded as notices: an autosave must never fail a tick.
+pub fn (mut m Manager) save_now() {
+	m.mu.lock()
+	mut entries := []session.Entry{}
+	for gid in m.order {
+		d := m.downloads[gid]
+		mut opts := map[string]string{}
+		for k, v in d.options {
+			opts[k] = v
+		}
+		entries << session.Entry{
+			uri:     d.uri
+			options: opts
+		}
+	}
+	path := m.session_path
+	m.mu.unlock()
+	session.save(path, entries) or { m.notice('autosave failed: ${err.msg()}') }
 }
 
 // restore_session re-queues the downloads from the aria2-format session file.

@@ -40,7 +40,9 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	m.started_at[gid] = i64(time.sys_mono_now())
 	m.queue_version++
 	m.mu.unlock()
-	go m.run_torrent(gid, meta, dir)
+	if m.auto_start {
+		go m.run_torrent(gid, meta, dir)
+	}
 	return gid
 }
 
@@ -69,7 +71,10 @@ fn (mut m Manager) run_torrent(gid string, meta &torrent.Torrent, dir string) {
 	cur.version++
 	m.queue_version++
 	m.downloads[gid] = cur
-	m.notice('download complete: ${gid}')
+	// notice() takes m.mu itself; this worker already holds it, so use the
+	// locked variant or the two locks deadlock and every later status call
+	// waits forever.
+	m.notice_locked('download complete: ${gid}')
 }
 
 fn (mut m Manager) add(uris []string, opts map[string]string) !string {
@@ -99,13 +104,19 @@ fn (mut m Manager) add(uris []string, opts map[string]string) !string {
 	m.started_at[gid] = i64(time.sys_mono_now())
 	m.queue_version++
 	m.mu.unlock()
-	if m.auto_start {
+	if m.auto_start && m.slot_free() {
 		go m.run(gid)
 	}
 	return gid
 }
 
 fn (mut m Manager) run(gid string) {
+	// Concurrency gate: aria2's max-concurrent-downloads bounds how many
+	// rows are active at once. A row started past the cap stays waiting;
+	// the supervisor promotes waiting rows as slots free up.
+	if !m.slot_free_for(gid) {
+		return
+	}
 	// Snapshot everything under one lock. Nothing below reads a Manager map
 	// again, so concurrent option changes cannot race with this worker.
 	mut uris := []string{}
@@ -117,6 +128,13 @@ fn (mut m Manager) run(gid string) {
 	mut delay_opt := ''
 	mut checksum_opt := ''
 	mut cancel := transfer.new_cancel()
+	mut hook_start := ''
+	mut hook_done := ''
+	mut hook_error := ''
+	mut http_conf := transfer.FetcherConf{}
+	mut dry_run := false
+	mut remote_time := false
+	mut lowest_speed := i64(0)
 	m.mu.lock()
 	if gid in m.downloads {
 		d := m.downloads[gid]
@@ -137,6 +155,35 @@ fn (mut m Manager) run(gid string) {
 			delay_opt = m.options['retry-delay']
 		}
 		checksum_opt = d.options['checksum']
+		hook_start = d.options['on-download-start']
+		if hook_start == '' {
+			hook_start = m.options['on-download-start']
+		}
+		hook_done = d.options['on-download-complete']
+		if hook_done == '' {
+			hook_done = m.options['on-download-complete']
+		}
+		hook_error = d.options['on-download-error']
+		if hook_error == '' {
+			hook_error = m.options['on-download-error']
+		}
+		// HTTP fidelity knobs, per-download first, global as fallback.
+		http_conf = m.http_conf_locked(d.options)
+		dry_run = util.is_truthy(if 'dry-run' in d.options && d.options['dry-run'] != '' {
+			d.options['dry-run']
+		} else {
+			m.options['dry-run']
+		})
+		remote_time = util.is_truthy(if 'remote-time' in d.options && d.options['remote-time'] != '' {
+			d.options['remote-time']
+		} else {
+			m.options['remote-time']
+		})
+		lowest_speed = util.i64_or(if 'lowest-speed-limit' in d.options && d.options['lowest-speed-limit'] != '' {
+			d.options['lowest-speed-limit']
+		} else {
+			m.options['lowest-speed-limit']
+		}, 0)
 	}
 	if gid in m.cancels {
 		cancel = m.cancels[gid] or { transfer.new_cancel() }
@@ -154,6 +201,10 @@ fn (mut m Manager) run(gid string) {
 		out = link.safe_name(l.name)
 	}
 	path := os.join_path(dir, out)
+
+	// The shared HTTP fetcher carries the fidelity knobs; the probe below
+	// reads them, so they must be installed before it runs.
+	m.http.set_conf(http_conf)
 
 	// Mirror liveness: use the first source that answers a bounded probe.
 	mut chosen := ''
@@ -182,15 +233,36 @@ fn (mut m Manager) run(gid string) {
 	}
 	m.set_started(gid, meta.length, path, dir, out)
 	m.set_active_uri(gid, chosen)
+	run_hook(hook_start, gid, path)
+
+	// dry-run checks availability without fetching anything: the probe
+	// already proved the mirror answers, so record the size and finish
+	// without creating a file.
+	if dry_run {
+		m.mark_dry_complete(gid)
+		m.notice('dry-run ok for ${gid}: ${meta.length} bytes at ${chosen}')
+		run_hook(hook_done, gid, path)
+		return
+	}
 
 	conn := util.int_or(conn_opt, 4)
 	min_seg := util.i64_or(min_opt, 0)
 	retries := util.int_or(retry_opt, 0)
 	delay_ms := util.i64_or(delay_opt, 1000)
+	fetch_start := i64(time.sys_mono_now())
 	opts := transfer.Options{
 		connections: conn
 		min_segment: min_seg
 		cancel:      cancel
+		timeout_sec: http_conf.timeout_sec
+		speed_limit: http_conf.speed_limit
+		user_agent:  http_conf.user_agent
+		referer:     http_conf.referer
+		headers:     http_conf.headers
+		http_user:   http_conf.http_user
+		http_passwd: http_conf.http_passwd
+		proxy:       http_conf.proxy
+		no_proxy:    http_conf.no_proxy
 	}
 	mut succeeded := false
 	for attempt := 0; attempt <= retries; attempt++ {
@@ -203,6 +275,7 @@ fn (mut m Manager) run(gid string) {
 			if attempt == retries {
 				if !cancel.is_stopped() {
 					m.set_error(gid, 1, err.msg())
+					run_hook(hook_error, gid, path)
 				}
 				return
 			}
@@ -215,6 +288,15 @@ fn (mut m Manager) run(gid string) {
 	if !succeeded || cancel.is_stopped() {
 		return
 	}
+	if remote_time && meta.last_modified != '' {
+		apply_remote_time(path, meta.last_modified, gid, mut m)
+	}
+	if lowest_speed > 0 {
+		elapsed_s := (i64(time.sys_mono_now()) - fetch_start) / 1000 / 1000 / 1000
+		if elapsed_s > 0 && meta.length / elapsed_s < lowest_speed {
+			m.notice('slow download for ${gid}: ${meta.length / elapsed_s} B/s below ${lowest_speed} B/s')
+		}
+	}
 	if checksum_opt != '' {
 		valid := checksum.verify_file(path, checksum_opt) or {
 			m.notice('checksum check failed for ${gid}: ${err.msg()}')
@@ -223,6 +305,7 @@ fn (mut m Manager) run(gid string) {
 		if !valid {
 			if !cancel.is_stopped() {
 				m.set_error(gid, 4, 'checksum mismatch')
+				run_hook(hook_error, gid, path)
 			}
 			return
 		}
@@ -245,7 +328,11 @@ fn (mut m Manager) run(gid string) {
 	cur.version++
 	m.queue_version++
 	m.downloads[gid] = cur
-	m.notice('download complete: ${gid}')
+	// notice() takes m.mu itself; this worker already holds it, so use the
+	// locked variant or the two locks deadlock and every later status call
+	// waits forever.
+	m.notice_locked('download complete: ${gid}')
+	run_hook(hook_done, gid, path)
 }
 
 fn (mut m Manager) set_active_uri(gid string, uri string) {
@@ -298,4 +385,84 @@ fn (mut m Manager) set_error(gid string, code int, msg string) {
 	d.version++
 	m.queue_version++
 	m.downloads[gid] = d
+}
+
+// http_conf_locked snapshots the HTTP fidelity knobs: per-download options
+// win, global options fill the gaps. Caller holds m.mu.
+fn (m &Manager) http_conf_locked(per map[string]string) transfer.FetcherConf {
+	mut pick := fn [per, m] (key string) string {
+		if key in per && per[key] != '' {
+			return per[key]
+		}
+		return m.options[key]
+	}
+	return transfer.FetcherConf{
+		user_agent:  pick('user-agent')
+		referer:     pick('referer')
+		headers:     pick('header').split('\n')
+		http_user:   pick('http-user')
+		http_passwd: pick('http-passwd')
+		proxy:       pick_proxy(pick('all-proxy'), pick('http-proxy'), pick('https-proxy'))
+		no_proxy:    pick('no-proxy')
+		timeout_sec: util.int_or(pick('timeout'), util.int_or(pick('connect-timeout'),
+			60))
+		speed_limit: util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
+			0))
+	}
+}
+
+// pick_proxy prefers a scheme-specific proxy over the catch-all.
+fn pick_proxy(all_proxy string, http_proxy string, https_proxy string) string {
+	if http_proxy != '' {
+		return http_proxy
+	}
+	if https_proxy != '' {
+		return https_proxy
+	}
+	return all_proxy
+}
+
+// mark_dry_complete finishes a dry-run row: the mirror answered the probe,
+// so the size is known and no file is fetched. Completed stays 0 because
+// nothing was written; the notice carries the proof.
+fn (mut m Manager) mark_dry_complete(gid string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if gid !in m.downloads {
+		return
+	}
+	mut d := m.downloads[gid]
+	if d.status != 'active' {
+		return
+	}
+	d.status = 'complete'
+	d.version++
+	m.queue_version++
+	m.downloads[gid] = d
+}
+
+// apply_remote_time stamps the finished file with the server's Last-Modified.
+// A date this parser does not understand is a notice, not an error: the
+// download itself succeeded.
+fn apply_remote_time(path string, header string, gid string, mut m Manager) {
+	stamp := transfer.parse_http_date(header) or {
+		m.notice('remote-time skipped for ${gid}: ${err.msg()}')
+		return
+	}
+	os.utime(path, stamp, stamp) or { m.notice('remote-time failed for ${gid}: ${err.msg()}') }
+}
+
+// run_hook executes an aria2-style event-hook command after a download
+// changes state. The command runs with FLUXDL_GID/PATH in the environment;
+// an empty command is a no-op. Failures are notices, never queue errors:
+// a scanner that crashes must not fail the download it was asked to check.
+fn run_hook(cmd string, gid string, path string) {
+	if cmd.trim_space() == '' {
+		return
+	}
+	os.setenv('FLUXDL_GID', gid, true)
+	os.setenv('FLUXDL_PATH', path, true)
+	os.execute(cmd)
 }

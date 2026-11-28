@@ -5,6 +5,7 @@ import fluxdl.session
 import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.util
+import encoding.base64
 import json2
 import os
 import strings
@@ -36,9 +37,12 @@ fn cache_key_for(raw string, secret string) string {
 
 // handle_payload answers one JSON-RPC request body.
 //
-// A leading `token:<secret>` is stripped after checking it, because aria2
-// does NOT repeat it inside system.multicall's inner calls. Every numeric
-// field in a result is a string, including in nested objects.
+// A leading `token:<secret>` is checked before dispatch and stripped, so no
+// method sees it. There is one deliberate exception: `system.multicall`
+// carries the token on EACH inner call, with none on the batch itself — that
+// is what Fluxget sends and what aria2 1.37.0 accepts. The older batch-token
+// shape is still accepted. Every numeric field in a result is a string,
+// including in nested objects.
 pub fn (mut m Manager) handle_payload(raw string) string {
 	// Try the response cache before decoding. A request carrying a wrong token
 	// cannot match: the key built here scrubs only the exact configured secret.
@@ -65,7 +69,25 @@ pub fn (mut m Manager) handle_payload(raw string) string {
 	id := req.id or { return '' }
 	params := req.params
 
-	if m.secret != '' {
+	// A multicall batch is not authed as a whole: the real client puts the
+	// token on each inner call. Accept both shapes, but never let a batch
+	// without any token through when a secret is configured.
+	mut inner_token := false
+	if method == 'system.multicall' && m.secret != '' {
+		outer_has_token := params.len > 0 && any_str(params[0]).starts_with('token:')
+		if !outer_has_token {
+			inner_token = true
+			for call in any_arr(field_from(params, 0)) {
+				c := any_map(call)
+				sub := any_arr(field(c, 'params'))
+				provided := if sub.len > 0 { any_str(sub[0]) } else { '' }
+				if !provided.starts_with('token:') || !util.secure_equal(provided[6..], m.secret) {
+					return fail(id, -32000, 'Unauthorized')
+				}
+			}
+		}
+	}
+	if m.secret != '' && !inner_token {
 		provided := if params.len > 0 { any_str(params[0]) } else { '' }
 		if !provided.starts_with('token:') || !util.secure_equal(provided[6..], m.secret) {
 			return fail(id, -32000, 'Unauthorized')
@@ -89,7 +111,13 @@ pub fn (mut m Manager) handle_payload(raw string) string {
 		for call in any_arr(field_from(args, 0)) {
 			c := any_map(call)
 			name := any_str(field(c, 'methodName'))
-			result_json, code, msg := m.dispatch(name, any_arr(field(c, 'params')))
+			mut sub_params := any_arr(field(c, 'params'))
+			// The inner token is auth only: dispatch sees the method's real
+			// positional arguments, exactly as it does for a single call.
+			if inner_token && sub_params.len > 0 {
+				sub_params = sub_params[1..]
+			}
+			result_json, code, msg := m.dispatch(name, sub_params)
 			if !first_entry {
 				out.write_byte(`,`)
 			}
@@ -208,7 +236,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			m.row_lists[cache_key] = RowsCache{ version: m.queue_version, json: result_json }
 			return result_json, 0, ''
 		}
-		'aria2.pause', 'aria2.unpause' {
+		'aria2.pause', 'aria2.unpause', 'aria2.forcePause' {
 			gid := any_str(field_from(p, 0))
 			m.mu.lock()
 			defer {
@@ -218,7 +246,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 				return 'null', -32000, 'GID not found'
 			}
 			mut d := m.downloads[gid]
-			d.status = if method.ends_with('pause') && !method.ends_with('unpause') {
+			d.status = if method in ['aria2.pause', 'aria2.forcePause'] {
 				'paused'
 			} else {
 				'active'
@@ -231,12 +259,16 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			}
 			return json2.encode(gid), 0, ''
 		}
-		'aria2.pauseAll', 'aria2.unpauseAll' {
+		'aria2.pauseAll', 'aria2.unpauseAll', 'aria2.forcePauseAll' {
 			m.mu.lock()
 			defer {
 				m.mu.unlock()
 			}
-			new_status := if method == 'aria2.pauseAll' { 'paused' } else { 'active' }
+			new_status := if method == 'aria2.pauseAll' || method == 'aria2.forcePauseAll' {
+				'paused'
+			} else {
+				'active'
+			}
 			for gid in m.order {
 				mut d := m.downloads[gid]
 				if d.status in ['active', 'paused'] {
@@ -251,7 +283,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			m.queue_version++
 			return '"OK"', 0, ''
 		}
-		'aria2.remove', 'aria2.removeDownloadResult' {
+		'aria2.remove', 'aria2.forceRemove', 'aria2.removeDownloadResult' {
 			gid := any_str(field_from(p, 0))
 			m.mu.lock()
 			defer {
@@ -313,9 +345,22 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 				})
 				return json2.encode(rows), 0, ''
 			}
-			// BitTorrent and peers are not in this engine. An honest empty
+			// BitTorrent peers are not in this engine. An honest empty
 			// list is better than a row that pretends to be a peer.
-			return '[]', 0, ''
+			if method == 'aria2.getPeers' {
+				return '[]', 0, ''
+			}
+			// getServers reports one entry per mirror, aria2's shape:
+			// [{index, servers:[{uri,currentUri,downloadSpeed}]}].
+			// Speeds are not tracked per mirror, so they report 0.
+			mut parts := []string{}
+			for i, u in d.uris {
+				cur := if d.active_uri == '' || d.active_uri == u { u } else { '' }
+				parts << '{"uri":' + json2.encode(u) + ',"currentUri":' +
+					json2.encode(cur) + ',"downloadSpeed":"0"}'
+				_ = i
+			}
+			return '[{"index":"1","servers":[' + parts.join(',') + ']}]', 0, ''
 		}
 		'aria2.getOption' {
 			gid := any_str(field_from(p, 0))
@@ -406,7 +451,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			return m.stat_json, 0, ''
 		}
 		'aria2.getVersion' {
-			return '{"version":"1.37.0-${version}","enabledFeatures":[]}', 0, ''
+			return '{"version":"1.37.0-${version}","enabledFeatures":["BitTorrent"]}', 0, ''
 		}
 		'aria2.saveSession' {
 			m.mu.lock()
@@ -429,11 +474,13 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			return '"OK"', 0, ''
 		}
 		'aria2.addTorrent' {
-			path := any_str(field_from(p, 0))
-			raw := os.read_file(path) or {
-				return 'null', -32000, 'cannot read torrent: ${err.msg()}'
+			if m.no_torrent {
+				return 'null', -32000, 'torrent support is disabled'
 			}
-			meta := torrent.parse(raw.bytes()) or {
+			raw := torrent_bytes(any_str(field_from(p, 0))) or {
+				return 'null', -32000, err.msg()
+			}
+			meta := torrent.parse(raw) or {
 				return 'null', -32000, err.msg()
 			}
 			mut opts := map[string]string{}
@@ -446,6 +493,9 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			return json2.encode(gid), 0, ''
 		}
 		'aria2.addMagnet' {
+			if m.no_torrent {
+				return 'null', -32000, 'torrent support is disabled'
+			}
 			uri := any_str(field_from(p, 0))
 			meta := torrent.parse_magnet(uri) or {
 				return 'null', -32000, err.msg()
@@ -486,11 +536,73 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 		'aria2.getNotices' {
 			return json2.encode(m.drain_notices()), 0, ''
 		}
-		'aria2.shutdown' {
+		'aria2.shutdown', 'aria2.forceShutdown' {
 			m.mu.lock()
 			m.shutdown = true
 			m.mu.unlock()
 			return '"OK"', 0, ''
+		}
+		'aria2.purgeDownloadResult' {
+			m.mu.lock()
+			defer {
+				m.mu.unlock()
+			}
+			// aria2 drops finished rows and keeps the live queue: complete,
+			// error and removed go, active/waiting/paused stay.
+			mut kept := []string{}
+			for gid in m.order {
+				d := m.downloads[gid]
+				if d.status in ['complete', 'error', 'removed'] {
+					m.downloads.delete(gid)
+					m.status_cache.delete(gid)
+					m.cancels.delete(gid)
+					m.started_at.delete(gid)
+					continue
+				}
+				kept << gid
+			}
+			m.order = kept
+			m.queue_version++
+			return '"OK"', 0, ''
+		}
+		'aria2.getSessionInfo' {
+			return '{"sessionId":"${m.session_id}"}', 0, ''
+		}
+		'aria2.changePosition' {
+			gid := any_str(field_from(p, 0))
+			pos := util.i64_or(any_num_str(field_from(p, 1)), 0)
+			how := any_str(field_from(p, 2))
+			m.mu.lock()
+			defer {
+				m.mu.unlock()
+			}
+			if gid !in m.downloads {
+				return 'null', -32000, 'GID not found'
+			}
+			idx := m.order.index(gid)
+			if idx < 0 {
+				return 'null', -32000, 'GID not found'
+			}
+			// The new position is a bare JSON number: the client reads it as
+			// an integer, and a quoted string would decode as a silent zero.
+			new_pos := match how {
+				'POS_SET' {
+					clamp_pos(pos, m.order.len - 1)
+				}
+				'POS_CUR' {
+					clamp_pos(i64(idx) + pos, m.order.len - 1)
+				}
+				'POS_END' {
+					clamp_pos(i64(m.order.len) + pos, m.order.len - 1)
+				}
+				else {
+					return 'null', -32602, 'changePosition needs POS_SET, POS_CUR or POS_END'
+				}
+			}
+			m.order.delete(idx)
+			m.order.insert(int(new_pos), gid)
+			m.queue_version++
+			return new_pos.str(), 0, ''
 		}
 		'system.listMethods' {
 			mut names := []json2.Any{}
@@ -499,11 +611,110 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			}
 			return json2.encode(names), 0, ''
 		}
+		'system.listNotifications' {
+			return json2.encode(method_names()), 0, ''
+		}
+		'aria2.changeUri' {
+			gid := any_str(field_from(p, 0))
+			del_uris := any_strings(field_from(p, 2))
+			add_uris := any_strings(field_from(p, 3))
+			m.mu.lock()
+			defer {
+				m.mu.unlock()
+			}
+			if gid !in m.downloads {
+				return 'null', -32000, 'GID not found'
+			}
+			mut d := m.downloads[gid]
+			mut removed := 0
+			mut kept := []string{}
+			for u in d.uris {
+				if u in del_uris {
+					removed++
+					continue
+				}
+				kept << u
+			}
+			mut added := 0
+			for u in add_uris {
+				if u == '' || u in kept {
+					continue
+				}
+				if p.len > 4 {
+					pos := util.int_or(any_num_str(field_from(p, 4)), kept.len)
+					if pos < 0 {
+						kept.prepend(u)
+					} else if pos >= kept.len {
+						kept << u
+					} else {
+						kept.insert(pos, u)
+					}
+				} else {
+					kept << u
+				}
+				added++
+			}
+			if kept.len == 0 {
+				return 'null', -32602, 'changeUri would leave no URIs'
+			}
+			d.uris = kept
+			d.uri = kept[0]
+			if d.active_uri != '' && d.active_uri !in kept {
+				d.active_uri = ''
+			}
+			d.version++
+			m.queue_version++
+			m.downloads[gid] = d
+			return '[${removed},${added}]', 0, ''
+		}
 		else {
 			return 'null', -32601, 'Method not found'
 		}
 	}
 }
 
-// supervise restarts downloads that have been active without progress longer
-// than the configured stall timeout. Fluxget still owns process supervision.
+// clamp_pos keeps a queue position inside 0..max. A move past either end
+// lands on the end rather than failing: a drag handle has no invalid drop.
+fn clamp_pos(pos i64, max int) i64 {
+	if pos < 0 {
+		return 0
+	}
+	if pos > i64(max) {
+		return i64(max)
+	}
+	return pos
+}
+
+// torrent_bytes reads a .torrent from a path, or decodes the base64 blob the
+// JSON-RPC client sends when the file lives on the caller's side. A path that
+// does not exist is tried as base64 before it is reported missing.
+fn torrent_bytes(arg string) ![]u8 {
+	if arg == '' {
+		return error('addTorrent needs a .torrent path or base64 data')
+	}
+	if os.exists(arg) {
+		return os.read_file(arg) or { return error('cannot read torrent: ${err.msg()}') }.bytes()
+	}
+	if !looks_like_base64(arg) {
+		return error('cannot read torrent: no such file ${arg}')
+	}
+	decoded := base64.decode(arg)
+	if decoded.len == 0 {
+		return error('cannot read torrent: bad base64 data')
+	}
+	return decoded
+}
+
+fn looks_like_base64(s string) bool {
+	if s.len == 0 || s.len % 4 != 0 {
+		return false
+	}
+	for c in s {
+		if (c >= `A` && c <= `Z`) || (c >= `a` && c <= `z`) || (c >= `0` && c <= `9`)
+			|| c == `+` || c == `/` || c == `=` {
+			continue
+		}
+		return false
+	}
+	return true
+}

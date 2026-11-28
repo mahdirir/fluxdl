@@ -3,6 +3,7 @@ module rpc
 import fluxdl.plan
 import fluxdl.session
 import fluxdl.transfer
+import encoding.base64
 import json2
 import os
 import strings
@@ -96,6 +97,22 @@ fn test_multicall_wraps_each_result_in_an_array() {
 	assert first.len == 1, 'a successful multicall result is a one-element array'
 	version_obj := any_map(first[0])
 	assert any_str(field(version_obj, 'version')).starts_with('1.37.0-'), any_str(field(version_obj, 'version'))
+}
+
+// The real client (Fluxget) sends the token on EACH inner call and none on
+// the batch. This was found by the live cut-over test: the batch-token shape
+// above answered fine while the app's shape returned Unauthorized.
+fn test_multicall_carries_the_token_on_inner_calls() {
+	mut m := new_test_manager('s3cret')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"system.multicall","params":[[{"methodName":"aria2.getVersion","params":["token:s3cret"]},{"methodName":"aria2.tellActive","params":["token:s3cret"]}]]}')
+	rows := any_arr(result_of(raw))
+	assert rows.len == 2, 'two calls in, two results out: ${raw}'
+	first := any_arr(rows[0])
+	assert first.len == 1, 'a successful multicall result is a one-element array: ${raw}'
+	version_obj := any_map(first[0])
+	assert any_str(field(version_obj, 'version')).starts_with('1.37.0-'), any_str(field(version_obj, 'version'))
+	bad := m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"system.multicall","params":[[{"methodName":"aria2.getVersion","params":["token:wrong"]}]]}')
+	assert any_str(field(any_map(error_of(bad)), 'message')) == 'Unauthorized', bad
 }
 
 fn test_a_failed_download_reports_error_code_and_message_not_error() {
@@ -237,4 +254,113 @@ fn test_the_queue_refuses_to_grow_past_the_cap() {
 	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
 	err := any_map(error_of(raw))
 	assert any_str(field(err, 'message')) == 'queue full', raw
+}
+
+fn test_force_pause_matches_pause() {
+	mut m := new_test_manager('')
+	added := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
+	gid := any_str(result_of(added))
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.forcePause","params":["${gid}"]}')
+	assert any_str(result_of(raw)) == gid, raw
+	assert m.downloads[gid].status == 'paused', m.downloads[gid].status
+}
+
+fn test_force_pause_all_matches_pause_all() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.forcePauseAll","params":[]}')
+	assert any_str(result_of(raw)) == 'OK', raw
+}
+
+fn test_force_shutdown_matches_shutdown() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.forceShutdown","params":[]}')
+	assert any_str(result_of(raw)) == 'OK', raw
+	assert m.shutdown, 'forceShutdown must stop the daemon'
+}
+
+fn test_purge_download_result_drops_only_finished_rows() {
+	mut m := new_test_manager('')
+	first := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/one.bin"]]}')
+	gone := any_str(result_of(first))
+	second := m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.addUri","params":[["https://a/two.bin"]]}')
+	stays := any_str(result_of(second))
+	_ = m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.remove","params":["${gone}"]}')
+	assert m.downloads[gone].status == 'removed', m.downloads[gone].status
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":4,"method":"aria2.purgeDownloadResult","params":[]}')
+	assert any_str(result_of(raw)) == 'OK', raw
+	assert gone !in m.downloads, 'a removed row must be purged'
+	assert stays in m.downloads, 'a live row must survive the purge'
+	assert m.order == [stays], 'the queue order must shrink: ${m.order}'
+}
+
+fn test_get_session_info_returns_the_daemon_id() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.getSessionInfo","params":[]}')
+	info := any_map(result_of(raw))
+	assert any_str(field(info, 'sessionId')) == m.session_id, raw
+	assert m.session_id != '', 'a daemon run must have an id'
+}
+
+fn test_change_position_reorders_the_queue() {
+	mut m := new_test_manager('')
+	mut gids := []string{}
+	for i, name in ['one.bin', 'two.bin', 'three.bin'] {
+		added := m.handle_payload('{"jsonrpc":"2.0","id":${i + 1},"method":"aria2.addUri","params":[["https://a/${name}"]]}')
+		gids << any_str(result_of(added))
+	}
+	mut raw := m.handle_payload('{"jsonrpc":"2.0","id":9,"method":"aria2.changePosition","params":["${gids[2]}",0,"POS_SET"]}')
+	// A bare number, not a quoted string: the client reads the new position
+	// as an integer, and a string would decode as a silent zero.
+	assert raw.contains('"result":0'), 'the new position must be a JSON number: ${raw}'
+	assert m.order[0] == gids[2], 'three.bin must move first: ${m.order}'
+	raw = m.handle_payload('{"jsonrpc":"2.0","id":10,"method":"aria2.changePosition","params":["${gids[2]}",2,"POS_CUR"]}')
+	assert raw.contains('"result":2'), raw
+	raw = m.handle_payload('{"jsonrpc":"2.0","id":11,"method":"aria2.changePosition","params":["${gids[0]}",0,"POS_END"]}')
+	assert m.order[m.order.len - 1] == gids[0], 'one.bin must move last: ${m.order}'
+	bad := m.handle_payload('{"jsonrpc":"2.0","id":12,"method":"aria2.changePosition","params":["${gids[0]}",0,"SIDEWAYS"]}')
+	err := any_map(error_of(bad))
+	assert any_str(field(err, 'message')).contains('POS_SET'), bad
+	missing := m.handle_payload('{"jsonrpc":"2.0","id":13,"method":"aria2.changePosition","params":["0000000000999999",0,"POS_SET"]}')
+	assert any_str(field(any_map(error_of(missing)), 'message')) == 'GID not found', missing
+}
+
+// tiny_torrent is the smallest blob torrent.parse accepts: one 1-byte file,
+// one 16 KiB piece, one 20-byte hash.
+fn tiny_torrent() []u8 {
+	return ('d8:announce9:tracker-x4:infod6:lengthi1e4:name5:hello12:piece lengthi16384e6:pieces20:' +
+		'01234567890123456789' + 'ee').bytes()
+}
+
+fn test_add_torrent_accepts_a_path_or_base64() {
+	mut m := new_test_manager('')
+	dir := os.join_path(os.temp_dir(), 'fluxdl-rpc-test')
+	blob := os.join_path(dir, 'tiny.torrent')
+	// A Windows path carries backslashes, which are JSON escapes: double them.
+	jblob := blob.replace('\\', '\\\\')
+	os.write_file(blob, tiny_torrent().bytestr()) or { panic(err.msg()) }
+	by_path := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addTorrent","params":["${jblob}"]}')
+	gid := any_str(result_of(by_path))
+	assert gid.len == 16, 'a path install must queue: ${by_path}'
+	encoded := base64.encode(tiny_torrent())
+	by_blob := m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.addTorrent","params":["${encoded}"]}')
+	gid2 := any_str(result_of(by_blob))
+	assert gid2.len == 16, 'a base64 install must queue: ${by_blob}'
+	bad := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.addTorrent","params":["/no/such/file.torrent"]}')
+	assert any_str(field(any_map(error_of(bad)), 'message')).contains('cannot read torrent'), bad
+}
+
+fn test_no_torrent_disables_swarm_methods() {
+	mut m := new_test_manager('')
+	m.no_torrent = true
+	dir := os.join_path(os.temp_dir(), 'fluxdl-rpc-test')
+	blob := os.join_path(dir, 'tiny.torrent')
+	jblob := blob.replace('\\', '\\\\')
+	os.write_file(blob, tiny_torrent().bytestr()) or { panic(err.msg()) }
+	mut denied := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addTorrent","params":["${jblob}"]}')
+	assert any_str(field(any_map(error_of(denied)), 'message')) == 'torrent support is disabled', denied
+	denied = m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.addMagnet","params":["magnet:?xt=urn:btih:0123456789012345678901234567890123456789"]}')
+	assert any_str(field(any_map(error_of(denied)), 'message')) == 'torrent support is disabled', denied
+	// Plain downloads are unaffected by the gate.
+	allowed := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
+	assert any_str(result_of(allowed)).len == 16, allowed
 }

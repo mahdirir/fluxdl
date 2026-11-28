@@ -9,8 +9,8 @@ The loopback shape:
 
 - `POST /jsonrpc`, `Content-Type: application/json`;
 - a JSON-RPC 2.0 envelope with `jsonrpc`, `id`, and either `result` or `error`;
-- a **leading `token:<secret>` argument** on every call, not repeated inside
-  `system.multicall`'s inner calls;
+- a **leading `token:<secret>` argument** on every call; for
+  `system.multicall` that token sits on each inner call, not on the batch;
 - `X-Rpc-Secret` and `?token=<secret>` are accepted as alternatives.
 
 Every numeric field in a result is a **string** (`"completedLength":"1048576"`).
@@ -45,17 +45,19 @@ and the on-disk session format keep their established names.
 | Method | Arguments | Result |
 |---|---|---|
 | `aria2.addUri` | `[token,] uris, options?` | `gid` (16 chars) |
-| `aria2.addTorrent` | `[token,] path` | `gid` |
+| `aria2.addTorrent` | `[token,] path-or-base64` | `gid`; a missing path is tried as base64, the shape the RPC client sends |
 | `aria2.addMagnet` | `[token,] uri` | `gid`; metadata resolves via DHT or tracker peers |
 | `aria2.addMetalink` | `[token,] path` | array of `gid`s |
 | `aria2.tellStatus` | `gid` | status object |
 | `aria2.tellActive` | — | array of status objects with `status: "active"` |
 | `aria2.tellWaiting` | — | array with `status: "waiting"` |
 | `aria2.tellStopped` | — | array with `status: "complete"`, `"error"`, `"paused"` or `"removed"` |
-| `aria2.pause` / `aria2.unpause` | `gid` | `gid` |
-| `aria2.pauseAll` / `aria2.unpauseAll` | — | `"OK"` |
+| `aria2.pause` / `aria2.unpause` / `aria2.forcePause` | `gid` | `gid` |
+| `aria2.pauseAll` / `aria2.unpauseAll` / `aria2.forcePauseAll` | — | `"OK"` |
 | `aria2.remove` | `gid` | `gid` |
 | `aria2.removeDownloadResult` | `gid` | `gid` |
+| `aria2.purgeDownloadResult` | — | `"OK"` — drops `complete`/`error`/`removed` rows, keeps the live queue |
+| `aria2.changePosition` | `gid, pos, how` (`POS_SET`, `POS_CUR`, `POS_END`) | the new position, as a JSON **number** |
 | `aria2.getFiles` | `gid` | array with one file object |
 | `aria2.getUris` | `gid` | array of `{ uri, status }` rows |
 | `aria2.getServers` | `gid` | `[]` — tracker list not exposed by this subset |
@@ -68,11 +70,12 @@ and the on-disk session format keep their established names.
 | Method | Arguments | Result |
 |---|---|---|
 | `aria2.getGlobalStat` | — | speed and count strings |
-| `aria2.getVersion` | — | `{ version, enabledFeatures }` |
+| `aria2.getVersion` | — | `{ version, enabledFeatures }` (`BitTorrent` is listed: unencrypted swarms work) |
+| `aria2.getSessionInfo` | — | `{ sessionId }`, one id per daemon run |
 | `aria2.getGlobalOption` | — | settings map, all strings |
 | `aria2.changeGlobalOption` | `options` | `"OK"` |
 | `aria2.saveSession` | — | `"OK"` — writes aria2-format session |
-| `aria2.shutdown` | — | `"OK"` |
+| `aria2.shutdown` / `aria2.forceShutdown` | — | `"OK"` |
 | `aria2.getNotices` | — | array of event strings (fluxdl extension) |
 
 ### System
@@ -83,15 +86,17 @@ and the on-disk session format keep their established names.
 | `system.listMethods` | — | array of method names |
 
 An unknown method returns JSON-RPC error `-32601`; a bad token returns `-32000`;
-a parse failure returns `-32700`.
+a parse failure returns `-32700`. With `--without-torrent` (or
+`FLUXDL_NO_TORRENT=1`), `addTorrent` and `addMagnet` answer
+`torrent support is disabled` instead of touching the swarm.
 
 ## The four wire quirks
 
 These were established against `aria2c 1.37.0` with `curl`, not read from docs,
 and are asserted in `rpc/rpc_test.v`:
 
-1. The token is a **leading** argument and is not repeated in multicall's inner
-   calls. Dispatch never sees it.
+1. The token is a **leading** argument, stripped before dispatch. For
+   `system.multicall` it is on **each inner call**, with none on the batch.
 2. Every number is a **string**, including nested ones like `totalLength`.
 3. `aria2.getUris` returns **one row per source, expanded** in aria2 — two URLs
    came back as five rows. fluxdl returns one row per source. This is a known,

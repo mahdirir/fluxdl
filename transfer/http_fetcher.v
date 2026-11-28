@@ -8,10 +8,12 @@ module transfer
 
 import fluxdl.plan
 import fluxdl.util
+import encoding.base64
 import net.http
 import net.urllib
 import os
 import sync
+import time
 
 struct RobotsRules {
 	allow    string
@@ -24,9 +26,121 @@ mut:
 	cookies map[string]string
 	// One entry per host, not per path: robots.txt does not change between URLs.
 	robots map[string]RobotsRules
+	conf   FetcherConf
+}
+
+// FetcherConf is the HTTP fidelity knob set: headers, auth, proxy, limits.
+// The manager snapshots per-download/global options into it before each
+// download; head/fetch read a copy under the mutex so concurrent downloads
+// with different options do not race. Tests set it directly.
+pub struct FetcherConf {
+pub mut:
+	user_agent  string = 'fluxdl'
+	referer     string
+	headers     []string
+	http_user   string
+	http_passwd string
+	proxy       string
+	no_proxy    string
+	timeout_sec int
+	speed_limit i64
+}
+
+// set_conf replaces the fetcher's fidelity knobs.
+pub fn (mut f HttpFetcher) set_conf(c FetcherConf) {
+	f.state.mu.lock()
+	defer {
+		f.state.mu.unlock()
+	}
+	f.state.conf = c
+}
+
+fn (f HttpFetcher) conf_snapshot() FetcherConf {
+	f.state.mu.lock()
+	defer {
+		f.state.mu.unlock()
+	}
+	return f.state.conf
+}
+
+// proxy_for returns the configured proxy URL for host, or '' when the host
+// is in no_proxy or no proxy is configured.
+pub fn proxy_for(proxy string, no_proxy string, host string) string {
+	if proxy.trim_space() == '' {
+		return ''
+	}
+	for raw in no_proxy.split(',') {
+		rule := raw.trim_space().to_lower()
+		if rule == '' {
+			continue
+		}
+		h := host.to_lower()
+		if rule == '*' || h == rule {
+			return ''
+		}
+		if rule.starts_with('.') && h.ends_with(rule) {
+			return ''
+		}
+	}
+	return proxy
+}
+
+// effective_user_agent falls back to the default when no knob is set.
+pub fn (c FetcherConf) effective_user_agent() string {
+	if c.user_agent.trim_space() == '' {
+		return 'fluxdl'
+	}
+	return c.user_agent
+}
+
+// read_timeout_ns converts the knob to the nanoseconds net.http expects.
+// Non-positive keeps the library default of 30s.
+pub fn (c FetcherConf) read_timeout_ns() i64 {
+	if c.timeout_sec <= 0 {
+		return 30 * 1000 * 1000 * 1000
+	}
+	return i64(c.timeout_sec) * 1000 * 1000 * 1000
+}
+
+// proxy_url_for resolves which proxy (if any) applies to url.
+pub fn (c FetcherConf) proxy_url_for(url string) string {
+	host := host_of(url)
+	if host == '' {
+		return ''
+	}
+	return proxy_for(c.proxy, c.no_proxy, host)
+}
+
+fn host_of(url string) string {
+	rest := url.index('://') or { return '' }
+	after := url[rest + 3..]
+	slash := after.index('/') or { return after.to_lower() }
+	return after[..slash].to_lower()
+}
+
+// apply_conf_headers adds referer, basic auth and custom headers to h.
+// Custom headers are `Name: value` lines; malformed ones are skipped rather
+// than sent half-formed.
+fn apply_conf_headers(mut h http.Header, conf FetcherConf, url string) {
+	if conf.referer != '' {
+		h.set(.referer, conf.referer)
+	}
+	if conf.http_user != '' {
+		h.set(.authorization, 'Basic ' + base64.encode_str('${conf.http_user}:${conf.http_passwd}'))
+	}
+	for raw in conf.headers {
+		colon := raw.index(':') or { continue }
+		name := raw[..colon].trim_space()
+		value := raw[colon + 1..].trim_space()
+		if name == '' || value == '' {
+			continue
+		}
+		h.set_custom(name, value) or { continue }
+	}
 }
 
 pub struct HttpFetcher {
+mut:
 	state &HttpState
 }
 
@@ -176,8 +290,15 @@ pub fn (f HttpFetcher) head(url string) !Meta {
 	if !allowed {
 		return error('transfer: robots.txt disallows ${url}')
 	}
+	conf := f.conf_snapshot()
 	mut h := http.Header{}
 	h.set(.range, 'bytes=0-0')
+	apply_conf_headers(mut h, conf, url)
+	purl := conf.proxy_url_for(url)
+	mut proxy := unsafe { nil }
+	if purl != '' {
+		proxy = http.new_http_proxy(purl) or { unsafe { nil } }
+	}
 	// stop_receiving_limit matters when the server ignores Range: without it,
 	// a one-byte probe would still pull the entire body over the wire before
 	// discarding all but 64 bytes.
@@ -189,6 +310,9 @@ pub fn (f HttpFetcher) head(url string) !Meta {
 		stop_copying_limit:   64
 		cookies:              f.cookie_snapshot()
 		stop_receiving_limit: 64
+		user_agent:           conf.effective_user_agent()
+		read_timeout:         conf.read_timeout_ns()
+		proxy:                proxy
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)
@@ -206,14 +330,16 @@ pub fn (f HttpFetcher) head(url string) !Meta {
 			return error('transfer: bad length in Content-Range "${cr}"')
 		}
 		return Meta{
-			length: length
-			ranges: true
+			length:        length
+			ranges:        true
+			last_modified: res.header.get(.last_modified) or { '' }
 		}
 	}
 	length := util.i64_or(res.header.get(.content_length) or { '0' }, 0)
 	return Meta{
-		length: length
-		ranges: false
+		length:        length
+		ranges:        false
+		last_modified: res.header.get(.last_modified) or { '' }
 	}
 }
 
@@ -228,12 +354,23 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	if !allowed {
 		return error('transfer: robots.txt disallows ${url}')
 	}
+	conf := f.conf_snapshot()
 	mut h := http.Header{}
 	h.set(.range, seg.range_header())
-	mut w := &ChunkWriter{ file: os.open_file(path, 'r+b')! }
+	apply_conf_headers(mut h, conf, url)
+	mut w := &ChunkWriter{
+		file:        os.open_file(path, 'r+b')!
+		speed_limit: conf.speed_limit
+		started_ns:  i64(time.sys_mono_now())
+	}
 	w.file.seek(seg.first, .start)!
 	defer {
 		w.file.close()
+	}
+	purl := conf.proxy_url_for(url)
+	mut proxy := unsafe { nil }
+	if purl != '' {
+		proxy = http.new_http_proxy(purl) or { unsafe { nil } }
 	}
 	res := http.fetch(
 		method:             .get
@@ -244,6 +381,9 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 		cookies:            f.cookie_snapshot()
 		on_progress_body:   write_chunk
 		stop_copying_limit: 64
+		user_agent:         conf.effective_user_agent()
+		read_timeout:       conf.read_timeout_ns()
+		proxy:              proxy
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)
@@ -269,12 +409,73 @@ fn last_slash(s string) int {
 	return -1
 }
 
-// ChunkWriter is the state the callback needs: an open handle and a cursor.
-// It lives on the heap because the address is passed through user_ptr.
+// parse_http_date reads an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`)
+// into unix seconds. Only the GMT form is accepted: a Last-Modified with
+// any other zone is a server bug, and guessing the zone would stamp the
+// wrong time. Pure arithmetic, so it is tested without a socket.
+pub fn parse_http_date(s string) !i64 {
+	parts := s.trim_space().split(' ')
+	if parts.len != 6 || !parts[0].ends_with(',') || parts[5] != 'GMT' {
+		return error('transfer: bad HTTP date "${s}"')
+	}
+	if !util.all_digits(parts[1]) || !util.all_digits(parts[3]) {
+		return error('transfer: bad HTTP date "${s}"')
+	}
+	day := parts[1].int()
+	month := match parts[2] {
+		'Jan' { 1 }
+		'Feb' { 2 }
+		'Mar' { 3 }
+		'Apr' { 4 }
+		'May' { 5 }
+		'Jun' { 6 }
+		'Jul' { 7 }
+		'Aug' { 8 }
+		'Sep' { 9 }
+		'Oct' { 10 }
+		'Nov' { 11 }
+		'Dec' { 12 }
+		else { return error('transfer: bad HTTP month "${parts[2]}"') }
+	}
+	year := parts[3].int()
+	clock := parts[4].split(':')
+	if clock.len != 3 || !util.all_digits(clock[0]) || !util.all_digits(clock[1])
+		|| !util.all_digits(clock[2]) {
+		return error('transfer: bad HTTP time "${parts[4]}"')
+	}
+	hour := clock[0].int()
+	min := clock[1].int()
+	sec := clock[2].int()
+	if day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60 {
+		return error('transfer: out-of-range HTTP date "${s}"')
+	}
+	return days_to_unix(year, month, day) + i64(hour) * 3600 + i64(min) * 60 + i64(sec)
+}
+
+// days_to_unix is Howard Hinnant's days_from_civil shifted to the epoch.
+fn days_to_unix(y int, m int, d int) i64 {
+	mut year := i64(y)
+	mut month := i64(m)
+	if month <= 2 {
+		year--
+		month += 12
+	}
+	era := if year >= 0 { year } else { year - 399 } / 400
+	yoe := year - era * 400
+	doy := (153 * (month - 3) + 2) / 5 + d - 1
+	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+	return era * 146097 + doe - 719468
+}
+
+// ChunkWriter is the state the callback needs: an open handle, a cursor,
+// and the throttle budget. It lives on the heap because the address is
+// passed through user_ptr.
 struct ChunkWriter {
 mut:
-	file    os.File
-	written i64
+	file        os.File
+	written     i64
+	speed_limit i64
+	started_ns  i64
 }
 
 fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int) ! {
@@ -284,4 +485,13 @@ fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int)
 	mut w := unsafe { &ChunkWriter(request.user_ptr) }
 	w.file.write(chunk)!
 	w.written += chunk.len
+	// Throttle to speed_limit bytes/sec on average: sleep the difference
+	// between elapsed time and the time the written bytes are allowed.
+	if w.speed_limit > 0 && chunk.len > 0 {
+		allowed_ns := w.written * 1000 * 1000 * 1000 / w.speed_limit
+		elapsed_ns := i64(time.sys_mono_now()) - w.started_ns
+		if allowed_ns > elapsed_ns {
+			time.sleep(time.Duration(allowed_ns - elapsed_ns))
+		}
+	}
 }

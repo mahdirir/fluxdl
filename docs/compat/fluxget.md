@@ -12,8 +12,10 @@ Loopback HTTP JSON-RPC, `POST /jsonrpc`, `X-Rpc-Secret` or `?token=<secret>`, on
 `system.multicall` per tick batching six calls. See `rpc/rpc.v` in Fluxget for the
 exact shapes; the ones worth knowing before implementing:
 
-- the token is a **leading** `token:<secret>` argument on every RPC call, and it is
-  *not* repeated inside the multicall's inner calls;
+- the token is a **leading** `token:<secret>` argument on every call. For
+  `system.multicall` that means the token is on **each inner call** and not on
+  the batch itself — this was verified against `aria2c 1.37.0` with curl and
+  is what Fluxget actually sends;
 - every numeric field arrives as a **string** (`"completedLength":"1048576"`);
 - `aria2.getUris` returns **one row per source, expanded** — two URLs submitted
   come back as five rows;

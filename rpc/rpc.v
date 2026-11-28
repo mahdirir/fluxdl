@@ -10,6 +10,7 @@ import fluxdl.transfer
 import fluxdl.transports
 import os
 import sync
+import time
 
 pub const version = '0.4.0'
 
@@ -71,6 +72,7 @@ pub mut:
 	session_path string
 	secret       string
 	fetcher      &transfer.Fetcher
+	http         &transfer.HttpFetcher
 	registry     &transports.Registry
 	// read_only is built once from method_specs so every request gets an O(1)
 	// lookup instead of allocating the whole method table.
@@ -82,6 +84,14 @@ pub mut:
 	notices      []string
 	started_at   map[string]i64
 	ready        bool
+	// session_id identifies this daemon run on the wire (getSessionInfo).
+	// aria2 mints one per process; so do we.
+	session_id string
+	// no_torrent disables the torrent methods (addTorrent, addMagnet) for
+	// deployments that have not cleared a sandbox boundary for parsing
+	// untrusted swarm data in the desktop's process. The CLI ships a
+	// --without-torrent flag for it; the default stays enabled.
+	no_torrent bool
 	// Global results are cached the same way as rows: a version bump on any
 	// queue or settings mutation is the only thing that invalidates them.
 	queue_version   int
@@ -113,6 +123,33 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['continue'] = 'true'
 	opts['max-retries'] = '0'
 	opts['retry-delay'] = '1000'
+	opts['max-concurrent-downloads'] = '5'
+	opts['timeout'] = '60'
+	opts['connect-timeout'] = '60'
+	opts['lowest-speed-limit'] = '0'
+	opts['max-download-limit'] = '0'
+	opts['max-upload-limit'] = '0'
+	opts['max-overall-download-limit'] = '0'
+	opts['max-overall-upload-limit'] = '0'
+	opts['user-agent'] = 'fluxdl/${version}'
+	opts['referer'] = ''
+	opts['header'] = ''
+	opts['http-user'] = ''
+	opts['http-passwd'] = ''
+	opts['ftp-user'] = 'anonymous'
+	opts['ftp-passwd'] = 'ARIA2USER@'
+	opts['all-proxy'] = ''
+	opts['http-proxy'] = ''
+	opts['https-proxy'] = ''
+	opts['ftp-proxy'] = ''
+	opts['no-proxy'] = ''
+	opts['dry-run'] = 'false'
+	opts['remote-time'] = 'false'
+	opts['check-integrity'] = 'false'
+	opts['save-session-interval'] = '0'
+	opts['on-download-complete'] = ''
+	opts['on-download-error'] = ''
+	opts['on-download-start'] = ''
 	opts['supervisor-interval'] = '30'
 	opts['stall-timeout'] = '300'
 	return &Manager{
@@ -122,6 +159,7 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		session_path: session_path
 		secret:       secret
 		fetcher:      fetcher
+		http:         fetcher
 		registry:     transports.with_http(fetcher)
 		read_only:    read_only
 		status_cache: map[string]StatusCache{}
@@ -130,5 +168,6 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		cancels:      map[string]&transfer.Cancel{}
 		started_at:   map[string]i64{}
 		auto_start:   true
+		session_id:   'fluxdl-${os.getpid()}-${i64(time.sys_mono_now())}'
 	}
 }
