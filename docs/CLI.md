@@ -115,10 +115,11 @@ Downloads a `.torrent` — or a magnet URI with `xt=urn:btih:...` — using HTTP
 trackers, DHT fallback, PEX and the peer wire protocol. Pieces are chosen
 rarest-first and verified against the SHA1 hashes in the metainfo.
 
-### `fluxdl seed <path> [-d dir] [-p port]`
+### `fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds]`
 
-Serves a completed torrent to inbound peers over TCP. Seeding is opt-in; a
-download does not automatically become an upload.
+Serves a completed torrent to inbound peers over TCP. `-r` stops at that upload
+ratio and `-t` stops after that many seconds; either limit alone is enough.
+Seeding is opt-in; a download does not automatically become an upload.
 
 ### `fluxdl metalink <path>`
 

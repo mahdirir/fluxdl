@@ -39,8 +39,9 @@ fn usage() {
   fluxdl torrent <path> [-d dir]
       Download a .torrent over HTTP trackers and the peer wire protocol.
 
-  fluxdl seed <path> [-d dir] [-p port]
-      Serve a completed torrent to inbound peers.
+  fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds]
+      Serve a completed torrent to inbound peers, optionally until a seed ratio
+      or time limit is reached.
 
   fluxdl metalink <path>
       Print the files, URLs and hashes a Metalink document declares.
@@ -283,6 +284,8 @@ fn cmd_seed(args []string) {
 		dir = os.getwd()
 	}
 	mut port := 6881
+	mut ratio := 0.0
+	mut seconds := 0
 	mut i := 1
 	for i < args.len {
 		if args[i] == '-d' && i + 1 < args.len {
@@ -291,6 +294,12 @@ fn cmd_seed(args []string) {
 		} else if args[i] == '-p' && i + 1 < args.len {
 			i++
 			port = util.int_or(args[i], 6881)
+		} else if args[i] == '-r' && i + 1 < args.len {
+			i++
+			ratio = args[i].f64()
+		} else if args[i] == '-t' && i + 1 < args.len {
+			i++
+			seconds = util.int_or(args[i], 0)
 		}
 		i++
 	}
@@ -303,7 +312,7 @@ fn cmd_seed(args []string) {
 		exit(1)
 	}
 	println('seeding ${meta.name} on ${port}')
-	torrent.seed(meta, dir, port) or {
+	torrent.seed_with_limits(meta, dir, port, ratio, seconds) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}

@@ -378,14 +378,18 @@ algorithm by length (32 → md5, 40 → sha1, 64 → sha256); any other length i
 import mahdirir.fluxdl.metalink
 ```
 
-The useful subset of a Metalink 4 document: files, their URLs and their
-hashes. A Metalink is untrusted input, so unknown elements are ignored and
-empty fields are skipped rather than trusted as filenames.
+The useful subset of Metalink 3 and 4 documents: files, URLs, hashes, chunk
+hashes and preference tags. A Metalink is untrusted input, so unknown elements
+are ignored and empty fields are skipped rather than trusted as filenames.
 
 | Symbol | Purpose |
 |---|---|
-| `MetalinkFile` | `{ name, urls []string, hashes map[string]string }` |
+| `MetalinkFile` | `{ name, urls, hashes, chunks, location, language, protocol, os, signature }` |
 | `parse(raw string) ![]MetalinkFile` | files declared in the document |
+| `parse_document(raw string) !Document` | also keeps `version` and the detached signature |
+| `filter(files, Preferences) []MetalinkFile` | keeps files matching location/language/protocol/os tags |
+| `with_base_uri(files, base string) []MetalinkFile` | resolves relative file URLs |
+| `check_chunks(chunks, data) !bool` | verifies declared chunk hashes before completion |
 
 ```v
 for f in metalink.parse(raw)! {
@@ -431,11 +435,11 @@ not on the contents; it guards the RPC secret on every request.
 import mahdirir.fluxdl.torrent
 ```
 
-Bencode, `.torrent` metadata, HTTP trackers, the peer wire protocol,
-rarest-first piece selection with SHA1 verification of every piece, DHT/PEX
-peer discovery, magnet metadata resolution and opt-in seeding. Every byte here
-is untrusted: lengths are checked before slices, malformed values are errors
-rather than panics.
+Bencode, `.torrent` metadata, HTTP and UDP trackers, the peer wire protocol,
+priority/rarest-first piece selection with SHA1 verification of every piece,
+DHT/PEX/LPD peer discovery, web seeds, magnet metadata resolution and opt-in
+seeding with ratio/time limits. Every byte here is untrusted: lengths are
+checked before slices, malformed values are errors rather than panics.
 
 ### Metainfo and magnets (`metainfo.v`)
 
@@ -445,9 +449,10 @@ rather than panics.
 | `Decoder` | `{ data, pos, info_raw }`; `info_raw` captures the info dict's exact bytes for the info hash |
 | `decode(data []u8) !BValue` | parse one bencoded value |
 | `TorrentFile` | `{ path, length }` |
-| `Torrent` | `{ announce, name, piece_length, pieces, length, files, info_hash_raw }` |
+| `Torrent` | `{ announce, announce_list, web_seeds, http_seeds, name, piece_length, pieces, length, files, info_hash_raw, info_raw }` |
+| `t.trackers(configured, excluded) []string` | merge announce tiers with `bt-tracker` options and exclusions |
 | `parse(data []u8) !Torrent` | parse a `.torrent` file |
-| `parse_magnet(uri string) !Torrent` | parse a magnet URI into a metadata-less torrent |
+| `parse_magnet(uri string) !Torrent` | parse a magnet URI into a metadata-less torrent (all `tr=` values) |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!
@@ -527,6 +532,16 @@ when its SHA1 equals the magnet's info hash.
 | `resolve_magnet(magnet &Torrent) !&Torrent` | tracker → DHT → `ut_metadata` into a full `Torrent` |
 | `download(t &Torrent, dir string) !string` | fetch a torrent, return the completed file path |
 | `seed(meta &Torrent, dir string, port int) !` | serve completed pieces to inbound peers; blocks |
+| `ClientConfig` | `{ trackers, exclude_trackers, max_peers, request_speed_limit, selected, priorities, save_metadata, load_metadata, metadata_only, dht_data, dht_entry_points, lpd }` |
+| `download_with_config(t, dir, ClientConfig) !string` | the same path with multi-tracker, peer caps, piece subset/priority and metadata options |
+| `piece_order(count, availability, priorities, selected) []int` | pure priority-first then rarest-first order |
+| `seed_with_limits(meta, dir, port, ratio f64, seconds int) !` | seed until either limit is reached |
+| `should_stop(uploaded, target, elapsed_ns, seconds) bool` | pure seed-limit rule |
+| `discover(trackers, info_hash, peer_id, port, left) ![]Peer` | UDP or HTTP multi-tracker fallback |
+| `parse_udp_connect` / `parse_udp_announce` | pure BEP 15 reply decoders |
+| `encode_nodes` / `decode_nodes`, `Dht.save/load` | persisted routing table; `dht-entry-point` seeds it |
+| `encode_lpd` / `parse_lpd` / `discover_lpd` | BEP 14 announce and brief local discovery |
+| `fetch_web_seed(url, meta, index, path) !i64` | BEP 19 ranged piece fetch with SHA1 check |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!

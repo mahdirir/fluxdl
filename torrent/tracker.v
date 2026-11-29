@@ -1,8 +1,12 @@
-// tracker.v - HTTP tracker announce and peer list decoding.
+// tracker.v - HTTP and UDP tracker announces, peer list decoding and the
+// multi-tracker fallback. All wire decoders are pure and tested offline; only
+// announce* opens a socket.
 module torrent
 
+import net
 import net.http
 import net.urllib
+import time
 
 pub struct Peer {
 pub:
@@ -23,6 +27,123 @@ pub fn parse_compact_peers(raw []u8) ![]Peer {
 		}
 	}
 	return out
+}
+
+fn be64(data []u8) i64 {
+	mut value := u64(0)
+	for b in data {
+		value = (value << 8) | u64(b)
+	}
+	return i64(value)
+}
+
+fn put_be64(mut out []u8, value i64) {
+	for shift in [i64(56), 48, 40, 32, 24, 16, 8, 0] {
+		out << u8(value >> shift)
+	}
+}
+
+// parse_udp_connect decodes the connect reply: action, transaction id and the
+// connection id the announce step must quote back.
+pub fn parse_udp_connect(raw []u8, tid int) !i64 {
+	if raw.len < 16 {
+		return error('torrent: short UDP connect reply')
+	}
+	if be32(raw[0..4]) != 0 || be32(raw[4..8]) != tid {
+		return error('torrent: bad UDP connect reply')
+	}
+	return be64(raw[8..16])
+}
+
+// parse_udp_announce decodes action, transaction id, interval, leechers and
+// seeders before the compact peer list.
+pub fn parse_udp_announce(raw []u8, tid int) ![]Peer {
+	if raw.len < 20 {
+		return error('torrent: short UDP announce reply')
+	}
+	if be32(raw[0..4]) != 1 || be32(raw[4..8]) != tid {
+		return error('torrent: bad UDP announce reply')
+	}
+	return parse_compact_peers(raw[20..])
+}
+
+fn udp_hostport(url string) string {
+	rest := url[6..]
+	slash := rest.index('/') or { rest.len }
+	return rest[..slash]
+}
+
+// announce_udp performs the two-step UDP tracker protocol (BEP 15). It is
+// reached only from the client, never from a test.
+pub fn announce_udp(url string, info_hash []u8, peer_id string, port int, left i64) ![]Peer {
+	if !url.starts_with('udp://') {
+		return error('torrent: not a UDP tracker')
+	}
+	socket := net.dial_udp(udp_hostport(url)) or { return error('torrent: UDP dial: ${err.msg()}') }
+	defer {
+		socket.close() or {}
+	}
+	socket.set_read_timeout(4 * time.second)
+	tid := int(time.sys_mono_now() & 0x7fffffff)
+	mut connect := []u8{}
+	put_be64(mut connect, i64(0x41727101980))
+	put_be32(mut connect, 0)
+	put_be32(mut connect, tid)
+	socket.write(connect) or { return error('torrent: UDP connect write: ${err.msg()}') }
+	mut reply := []u8{len: 2048}
+	mut n, _ := socket.read(mut reply) or { return error('torrent: UDP connect read: ${err.msg()}') }
+	connection_id := parse_udp_connect(reply[..n], tid) or { return err }
+	mut request := []u8{}
+	put_be64(mut request, connection_id)
+	put_be32(mut request, 1)
+	put_be32(mut request, tid)
+	request << info_hash
+	mut id := []u8{len: 20}
+	for i, c in peer_id.bytes() {
+		if i >= id.len {
+			break
+		}
+		id[i] = c
+	}
+	request << id
+	put_be64(mut request, 0)
+	put_be64(mut request, left)
+	put_be64(mut request, 0)
+	put_be32(mut request, 0)
+	put_be32(mut request, 0)
+	put_be32(mut request, 0)
+	put_be32(mut request, -1)
+	put_be32(mut request, i32(port))
+	socket.write(request) or { return error('torrent: UDP announce write: ${err.msg()}') }
+	n, _ = socket.read(mut reply) or { return error('torrent: UDP announce read: ${err.msg()}') }
+	return parse_udp_announce(reply[..n], tid)
+}
+
+// discover tries every configured tracker, HTTP or UDP, and returns the first
+// non-empty peer list. One dead tracker must not fail a swarm that another
+// tracker can serve.
+pub fn discover(trackers []string, info_hash []u8, peer_id string, port int, left i64) ![]Peer {
+	mut last := ''
+	for url in trackers {
+		if url == '' {
+			continue
+		}
+		peers := if url.starts_with('udp://') {
+			announce_udp(url, info_hash, peer_id, port, left)
+		} else {
+			announce(url, info_hash, peer_id, port, left)
+		} or {
+			last = err.msg()
+			continue
+		}
+		if peers.len > 0 {
+			return peers
+		}
+	}
+	if last != '' {
+		return error('torrent: all trackers failed: ${last}')
+	}
+	return error('torrent: no trackers configured')
 }
 
 // announce asks an HTTP tracker for peers. Only compact and dictionary-style

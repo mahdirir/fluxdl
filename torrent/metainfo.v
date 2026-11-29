@@ -128,15 +128,54 @@ pub:
 	length i64
 }
 
+@[heap]
 pub struct Torrent {
 pub:
-	announce      string
+	announce string
+	// announce_list is the BEP 12 tier list; announce stays the first URL so
+	// existing callers keep working.
+	announce_list []string
+	// web_seeds are BEP 19 url-list entries; http_seeds are BEP 17 templates.
+	web_seeds     []string
+	http_seeds    []string
 	name          string
 	piece_length  int
 	pieces        []string
 	length        i64
 	files         []TorrentFile
 	info_hash_raw []u8
+	// info_raw is the exact bencoded info dictionary, needed to save metadata
+	// for a magnet later without re-fetching it from a peer.
+	info_raw []u8
+}
+
+// trackers returns the usable announce URLs, merging the compatibility
+// `announce` field with announce-list, adding configured trackers and removing
+// excluded ones. Order is stable: the metainfo list first, then the options.
+pub fn (t &Torrent) trackers(configured []string, excluded []string) []string {
+	mut out := []string{}
+	mut seen := map[string]bool{}
+	add_tracker(mut out, mut seen, t.announce, excluded)
+	for u in t.announce_list {
+		add_tracker(mut out, mut seen, u, excluded)
+	}
+	for u in configured {
+		add_tracker(mut out, mut seen, u, excluded)
+	}
+	return out
+}
+
+fn add_tracker(mut out []string, mut seen map[string]bool, u string, excluded []string) {
+	if u == '' || u in seen {
+		return
+	}
+	for bad in excluded {
+		if bad != '' && u.contains(bad) {
+			return
+		}
+	}
+	seen[u] = true
+	out << u
 }
 
 fn get(obj map[string]BValue, key string) ?BValue {
@@ -180,6 +219,34 @@ fn int_field(obj map[string]BValue, key string) i64 {
 		return as_int(value)
 	}
 	return 0
+}
+
+fn string_list(v BValue) []string {
+	mut out := []string{}
+	match v {
+		string {
+			out << v
+		}
+		[]BValue {
+			for item in v {
+				match item {
+					string {
+						out << item
+					}
+					[]BValue {
+						for inner in item {
+							if inner is string {
+								out << inner
+							}
+						}
+					}
+					else {}
+				}
+			}
+		}
+		else {}
+	}
+	return out
 }
 
 pub fn parse(data []u8) !Torrent {
@@ -246,14 +313,37 @@ pub fn parse(data []u8) !Torrent {
 	if files.len == 0 {
 		files << TorrentFile{ path: name, length: length }
 	}
+	mut announce_list := []string{}
+	if value := get(top, 'announce-list') {
+		announce_list = string_list(value)
+	}
+	mut web_seeds := []string{}
+	if value := get(top, 'url-list') {
+		web_seeds = string_list(value)
+	}
+	mut http_seeds := []string{}
+	if value := get(top, 'httpseeds') {
+		for seed in string_list(value) {
+			for raw in seed.split('\n') {
+				url := raw.trim_space()
+				if url != '' {
+					http_seeds << url
+				}
+			}
+		}
+	}
 	return Torrent{
 		announce:      string_field(top, 'announce')
+		announce_list: announce_list
+		web_seeds:     web_seeds
+		http_seeds:    http_seeds
 		name:          name
 		piece_length:  piece_length
 		pieces:        pieces
 		length:        length
 		files:         files
 		info_hash_raw: sha1.sum(dec.info_raw)
+		info_raw:      dec.info_raw.clone()
 	}
 }
 
@@ -265,7 +355,7 @@ pub fn parse_magnet(uri string) !Torrent {
 	q := uri.index('?') or { return error('torrent: magnet has no query') }
 	mut hash_hex := ''
 	mut name := ''
-	mut tracker := ''
+	mut trackers := []string{}
 	for pair in uri[q + 1..].split('&') {
 		parts := pair.split('=')
 		if parts.len != 2 {
@@ -287,8 +377,8 @@ pub fn parse_magnet(uri string) !Torrent {
 		if parts[0] == 'dn' {
 			name = percent_decode(parts[1])
 		}
-		if parts[0] == 'tr' && tracker == '' {
-			tracker = urllib.query_unescape(parts[1]) or { parts[1] }
+		if parts[0] == 'tr' {
+			trackers << (urllib.query_unescape(parts[1]) or { parts[1] })
 		}
 	}
 	if hash_hex.len != 40 {
@@ -298,7 +388,8 @@ pub fn parse_magnet(uri string) !Torrent {
 		name = hash_hex
 	}
 	return Torrent{
-		announce:      tracker
+		announce:      if trackers.len > 0 { trackers[0] } else { '' }
+		announce_list: trackers
 		name:          name
 		piece_length:  0
 		pieces:        []

@@ -11,6 +11,28 @@ import json2
 import os
 import strings
 
+fn option_with_global(m &Manager, per map[string]string, key string) string {
+	if key in per && per[key] != '' {
+		return per[key]
+	}
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	return m.options[key]
+}
+
+fn split_option(raw string) []string {
+	mut out := []string{}
+	for part in raw.split(',') {
+		value := part.trim_space()
+		if value != '' {
+			out << value
+		}
+	}
+	return out
+}
+
 // ---- the wire ------------------------------------------------------------
 
 // rpc_request is the JSON-RPC envelope. Decoding straight into a struct avoids
@@ -538,8 +560,30 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			raw := os.read_file(path) or {
 				return 'null', -32000, 'cannot read metalink: ${err.msg()}'
 			}
-			files := metalink.parse(raw) or {
+			mut call_opts := map[string]string{}
+			if p.len > 1 {
+				call_opts = string_map(p[1])
+			}
+			doc := metalink.parse_document(raw) or {
 				return 'null', -32000, err.msg()
+			}
+			mut prefs := metalink.Preferences{
+				location: split_option(option_with_global(m, call_opts, 'metalink-location'))
+				language: split_option(option_with_global(m, call_opts, 'metalink-language'))
+				protocol: split_option(option_with_global(m, call_opts, 'metalink-protocol'))
+				os:       split_option(option_with_global(m, call_opts, 'metalink-os'))
+			}
+			files := metalink.with_base_uri(metalink.filter(doc.files, prefs),
+				option_with_global(m, call_opts, 'metalink-base-uri'))
+			if doc.signature != '' {
+				sig_path := option_with_global(m, call_opts, 'metalink-sig-path')
+				if sig_path != '' {
+					os.write_file(sig_path, doc.signature) or {}
+				}
+			}
+			if option_with_global(m, call_opts, 'follow-metalink') == 'mem' {
+				gid := m.store_metalink(files) or { return 'null', -32000, err.msg() }
+				return json2.encode(gid), 0, ''
 			}
 			mut gids := []json2.Any{}
 			for file in files {
@@ -553,6 +597,17 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 					}
 				}
 				gid := m.add(file.urls, opts) or { continue }
+				mut checks := []transfer.ChunkCheck{}
+				for chunk in file.chunks {
+					checks << transfer.ChunkCheck{
+						algo:   chunk.algo
+						digest: chunk.digest
+						length: chunk.length
+					}
+				}
+				if checks.len > 0 {
+					m.set_chunk_checks(gid, checks)
+				}
 				gids << json2.Any(gid)
 			}
 			return json2.encode(gids), 0, ''

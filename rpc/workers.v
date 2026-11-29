@@ -6,6 +6,7 @@ import fluxdl.plan
 import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.util
+import encoding.hex
 import os
 import time
 
@@ -24,9 +25,16 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	if dir == '' {
 		dir = m.options['dir']
 	}
+	mut follow := opts['follow-torrent']
+	if follow == '' {
+		follow = m.options['follow-torrent']
+	}
+	if follow == 'mem' {
+		m.torrents[gid] = meta
+	}
 	d := Download{
 		gid:           gid
-		uri:           'magnet:?xt=urn:btih:${meta.name}'
+		uri:           'magnet:?xt=urn:btih:${hex.encode(meta.info_hash_raw, hex.EncodeParams{})}'
 		uris:          []
 		status:        'waiting'
 		total:         meta.length
@@ -41,7 +49,7 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	m.started_at[gid] = i64(time.sys_mono_now())
 	m.queue_version++
 	m.mu.unlock()
-	if m.auto_start {
+	if m.auto_start && follow != 'mem' {
 		go m.run_torrent(gid, meta, dir)
 	}
 	return gid
@@ -50,7 +58,10 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 fn (mut m Manager) run_torrent(gid string, meta &torrent.Torrent, dir string) {
 	name := link.safe_name(meta.name)
 	m.set_started(gid, meta.length, os.join_path(dir, name), dir, name)
-	path := torrent.download(meta, dir) or {
+	m.mu.lock()
+	conf := m.torrent_config_locked(m.downloads[gid].options)
+	m.mu.unlock()
+	path := torrent.download_with_config(meta, dir, conf) or {
 		m.notice('torrent ${gid} failed: ${err.msg()}')
 		m.set_error(gid, 1, err.msg())
 		return
@@ -76,6 +87,63 @@ fn (mut m Manager) run_torrent(gid string, meta &torrent.Torrent, dir string) {
 	// locked variant or the two locks deadlock and every later status call
 	// waits forever.
 	m.notice_locked('download complete: ${gid}')
+}
+
+// set_chunk_checks attaches Metalink chunk hashes to a queued download. The
+// worker snapshots them under the same lock as the rest of its options.
+pub fn (mut m Manager) set_chunk_checks(gid string, checks []transfer.ChunkCheck) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	m.chunk_checks[gid] = checks.clone()
+}
+
+// torrent_config_locked snapshots the M10 swarm options, per-download first
+// with the global settings as fallback. Caller holds m.mu.
+fn (m &Manager) torrent_config_locked(per map[string]string) torrent.ClientConfig {
+	mut pick := fn [per, m] (key string) string {
+		if key in per && per[key] != '' {
+			return per[key]
+		}
+		return m.options[key]
+	}
+	return torrent.ClientConfig{
+		trackers:            split_csv(pick('bt-tracker'))
+		exclude_trackers:    split_csv(pick('bt-exclude-tracker'))
+		max_peers:           util.int_or(pick('bt-max-peers'), 30)
+		request_speed_limit: util.i64_or(pick('bt-request-peer-speed-limit'), 0)
+		selected:            parse_indices(pick('select-file'))
+		priorities:          map[int]int{}
+		save_metadata:       pick('bt-save-metadata')
+		load_metadata:       pick('bt-load-saved-metadata')
+		metadata_only:       util.is_truthy(pick('bt-metadata-only'))
+		dht_data:            pick('dht-file-path')
+		dht_entry_points:    split_csv(pick('dht-entry-point'))
+		lpd:                 util.is_truthy(pick('bt-lpd'))
+	}
+}
+
+fn split_csv(raw string) []string {
+	mut out := []string{}
+	for part in raw.split(',') {
+		value := part.trim_space()
+		if value != '' {
+			out << value
+		}
+	}
+	return out
+}
+
+fn parse_indices(raw string) []int {
+	mut out := []int{}
+	for part in split_csv(raw) {
+		n := util.int_or(part, 0)
+		if n > 0 {
+			out << n - 1
+		}
+	}
+	return out
 }
 
 fn (mut m Manager) add(uris []string, opts map[string]string) !string {
@@ -141,6 +209,7 @@ fn (mut m Manager) run(gid string) {
 	mut dry_run := false
 	mut remote_time := false
 	mut lowest_speed := i64(0)
+	mut chunk_checks := []transfer.ChunkCheck{}
 	m.mu.lock()
 	if gid in m.downloads {
 		d := m.downloads[gid]
@@ -219,6 +288,9 @@ fn (mut m Manager) run(gid string) {
 		} else {
 			m.options['remote-time']
 		})
+		if gid in m.chunk_checks {
+			chunk_checks = m.chunk_checks[gid].clone()
+		}
 		lowest_speed = util.i64_or(if 'lowest-speed-limit' in d.options && d.options['lowest-speed-limit'] != '' {
 			d.options['lowest-speed-limit']
 		} else {
@@ -312,6 +384,7 @@ fn (mut m Manager) run(gid string) {
 		dynamic_segments: dynamic
 		max_connections:  conn
 		stream_selector:  stream_selector
+		chunk_checks:     chunk_checks
 		cancel:           cancel
 		timeout_sec:      http_conf.timeout_sec
 		speed_limit:      http_conf.speed_limit

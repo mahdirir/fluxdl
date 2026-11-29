@@ -87,7 +87,14 @@ are mirrors of one row. `checksum` accepts either a bare digest or
 (`default`/`inorder`/`random`/`geom`) orders the pieces. Mirrors are chosen by
 `uri-selector` (`inorder`/`feedback`/`adaptive`) using a persisted table from
 `server-stat-if`/`server-stat-of`, with `reuse-uri` allowing a retry to revisit
-a failed mirror. `disk-cache` (bytes) buffers small chunk writes. A `netrc` path and a
+a failed mirror. `disk-cache` (bytes) buffers small chunk writes.
+
+Swarm and Metalink options: `bt-tracker`, `bt-exclude-tracker`, `bt-max-peers`,
+`bt-request-peer-speed-limit`, `bt-lpd`, `bt-save-metadata`,
+`bt-load-saved-metadata`, `bt-metadata-only`, `dht-entry-point`, `dht-file-path`,
+`select-file`, `seed-ratio`, `seed-time`, `follow-torrent`/`follow-metalink=mem`,
+`metalink-base-uri`, `metalink-location`/`language`/`protocol`/`os` and
+`metalink-sig-path`. A `netrc` path and a
 Mozilla `cookie-file` are read once at daemon startup, and `input-file` queues
 an aria2-format batch at startup too.
 

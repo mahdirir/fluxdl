@@ -84,7 +84,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 144 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 160 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,7 +106,7 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 144 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 160 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
 | **Still absent** | uTP and protocol encryption. These are documented non-goals, not silent stalls. |
 
@@ -187,7 +187,20 @@ failed mirror; `disk-cache` buffers small response chunks before a write.
 | **Proves** | segment-rebalance unit tests on pure arithmetic; benchmark before/after on the existing 5,000-download harness |
 | **Still absent** | nothing planned — this milestone is arithmetic and accounting, the kind this repo tests well |
 
-## Milestone 10 — torrent and metalink depth
+## Milestone 10 — torrent and metalink depth ✅ DONE
+
+UDP announces (BEP 15), multi-tracker discovery with `bt-tracker` /
+`bt-exclude-tracker`, BEP 19 web seeds with SHA1 verification, DHT node
+persistence plus `dht-entry-point`, LPD (BEP 14), `bt-max-peers` /
+`bt-request-peer-speed-limit`, seed ratio/time, `select-file` piece subsets,
+piece priorities, saved metadata and `follow-torrent`/`follow-metalink=mem`
+are wired into `torrent.ClientConfig` and the RPC/CLI. Metalink 3 parsing,
+location/language/protocol/os preferences, `metalink-base-uri`, `.sig` save and
+chunk checksum verification complete the document path.
+
+Honest limits: `select-file` filters pieces, not multi-file output handles;
+`bt-prioritize-piece` accepts explicit piece indices (not aria2's `head=`
+expression syntax); no live swarm test is in `v test`.
 
 | | |
 |---|---|

@@ -7,7 +7,9 @@
 module rpc
 
 import fluxdl.config
+import fluxdl.metalink
 import fluxdl.plan
+import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.transports
 import os
@@ -103,6 +105,13 @@ pub mut:
 	// server_stats is the mirror feedback table, loaded from server-stat-if
 	// and flushed to server-stat-of on autosave.
 	server_stats map[string]plan.ServerStat
+	// In-memory documents for follow-torrent=mem / follow-metalink=mem: the
+	// daemon owns the parsed object in this process and queues no worker.
+	torrents  map[string]&torrent.Torrent
+	metalinks map[string][]metalink.MetalinkFile
+	// chunk_checks holds Metalink chunk hashes per gid until the worker reads
+	// them, so no checksum data has to be smuggled through option strings.
+	chunk_checks map[string][]transfer.ChunkCheck
 	// Global results are cached the same way as rows: a version bump on any
 	// queue or settings mutation is the only thing that invalidates them.
 	queue_version   int
@@ -140,6 +149,26 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['server-stat-if'] = ''
 	opts['server-stat-of'] = ''
 	opts['server-stat-timeout'] = '0'
+	opts['bt-tracker'] = ''
+	opts['bt-exclude-tracker'] = ''
+	opts['bt-max-peers'] = '30'
+	opts['bt-request-peer-speed-limit'] = '0'
+	opts['bt-lpd'] = 'false'
+	opts['bt-metadata-only'] = 'false'
+	opts['bt-save-metadata'] = ''
+	opts['bt-load-saved-metadata'] = ''
+	opts['dht-entry-point'] = ''
+	opts['dht-file-path'] = ''
+	opts['seed-ratio'] = '0'
+	opts['seed-time'] = '0'
+	opts['follow-torrent'] = ''
+	opts['follow-metalink'] = ''
+	opts['metalink-base-uri'] = ''
+	opts['metalink-location'] = ''
+	opts['metalink-language'] = ''
+	opts['metalink-protocol'] = ''
+	opts['metalink-os'] = ''
+	opts['metalink-sig-path'] = ''
 	opts['continue'] = 'true'
 	opts['max-retries'] = '0'
 	opts['max-tries'] = '0'
@@ -183,6 +212,9 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		options:      opts
 		netrc:        map[string]config.Auth{}
 		server_stats: map[string]plan.ServerStat{}
+		torrents:     map[string]&torrent.Torrent{}
+		metalinks:    map[string][]metalink.MetalinkFile{}
+		chunk_checks: map[string][]transfer.ChunkCheck{}
 		session_path: session_path
 		secret:       secret
 		fetcher:      fetcher

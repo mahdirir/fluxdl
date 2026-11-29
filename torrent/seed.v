@@ -5,6 +5,14 @@ module torrent
 import fluxdl.link
 import net
 import os
+import sync
+import time
+
+struct SeedCounter {
+mut:
+	mu       sync.Mutex
+	uploaded i64
+}
 
 fn read_exact(socket &net.TcpConn, mut buf []u8) ! {
 	mut got := 0
@@ -26,7 +34,7 @@ fn send(socket &net.TcpConn, id u8, payload []u8) ! {
 	socket.write(msg) or { return error('seed: write failed') }
 }
 
-fn seed_peer(socket &net.TcpConn, meta &Torrent, path string) {
+fn seed_peer(socket &net.TcpConn, meta &Torrent, path string, mut counter &SeedCounter) {
 	defer {
 		socket.close() or {}
 	}
@@ -97,11 +105,31 @@ fn seed_peer(socket &net.TcpConn, meta &Torrent, path string) {
 		put_be32(mut payload, begin)
 		payload << block[..n]
 		send(socket, 7, payload) or { return }
+		counter.mu.lock()
+		counter.uploaded += n
+		counter.mu.unlock()
 	}
+}
+
+// should_stop is the pure seed-limit rule: a ratio of zero means "no ratio
+// limit", and a time of zero or less means "no time limit". Either limit being
+// reached ends the seeding loop.
+pub fn should_stop(uploaded i64, target_bytes i64, elapsed_ns i64, seconds int) bool {
+	if target_bytes > 0 && uploaded >= target_bytes {
+		return true
+	}
+	return seconds > 0 && elapsed_ns >= i64(seconds) * 1000 * 1000 * 1000
 }
 
 // seed listens for inbound peers and serves pieces until it is stopped.
 pub fn seed(meta &Torrent, dir string, port int) ! {
+	return seed_with_limits(meta, dir, port, 0, 0)
+}
+
+// seed_with_limits adds seed-ratio and seed-time. Uploaded bytes are counted
+// by the peer goroutines through a shared counter; the accept loop checks the
+// limits between connections.
+pub fn seed_with_limits(meta &Torrent, dir string, port int, ratio f64, seconds int) ! {
 	listener := net.listen_tcp(.ip, '0.0.0.0:${port}', net.ListenOptions{}) or {
 		return error('seed: cannot listen: ${err.msg()}')
 	}
@@ -112,8 +140,17 @@ pub fn seed(meta &Torrent, dir string, port int) ! {
 	if !os.exists(path) {
 		return error('seed: completed file not found')
 	}
+	target := if ratio > 0 { i64(f64(meta.length) * ratio) } else { i64(0) }
+	start := i64(time.sys_mono_now())
+	mut counter := &SeedCounter{}
 	for {
+		counter.mu.lock()
+		uploaded := counter.uploaded
+		counter.mu.unlock()
+		if should_stop(uploaded, target, i64(time.sys_mono_now()) - start, seconds) {
+			return
+		}
 		conn := listener.accept() or { continue }
-		go seed_peer(conn, meta, path)
+		go seed_peer(conn, meta, path, mut counter)
 	}
 }

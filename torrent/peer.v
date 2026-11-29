@@ -22,6 +22,8 @@ mut:
 	bitfield  []u8
 	choked    bool = true
 	pex_peers []Peer
+	// request_delay_ns paces block requests for bt-request-peer-speed-limit.
+	request_delay_ns i64
 }
 
 fn be32(data []u8) int {
@@ -178,6 +180,9 @@ pub fn (mut c Conn) piece(t &Torrent, index int) ![]u8 {
 	mut received := 0
 	for begin := 0; begin < piece_len; begin += block_size {
 		size := if piece_len - begin < block_size { piece_len - begin } else { block_size }
+		if c.request_delay_ns > 0 {
+			time.sleep(time.Duration(c.request_delay_ns))
+		}
 		c.request(index, begin, size)!
 	}
 	for received < piece_len {

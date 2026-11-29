@@ -5,6 +5,7 @@ module torrent
 
 import crypto.rand
 import net
+import os
 import time
 
 const dht_bootstrap = ['router.bittorrent.com:6881', 'dht.transmissionbt.com:6881']
@@ -37,6 +38,82 @@ pub struct Dht {
 mut:
 	id  []u8
 	tid int
+	// nodes is the saved routing table: a small bounded list of host:port
+	// entries that survives a daemon restart and replaces the public boot-
+	// strap nodes when present.
+	nodes []string
+}
+
+// encode_nodes writes one host:port per line. Pure so a hostile saved table
+// can be rejected in a test before any socket is opened.
+pub fn encode_nodes(nodes []string) string {
+	mut out := ''
+	for node in nodes {
+		if node == '' || node.len > 256 {
+			continue
+		}
+		out += node + '\n'
+	}
+	return out
+}
+
+// decode_nodes accepts only syntactically valid host:port lines and caps the
+// table, so a corrupt dht.dat costs rows rather than the lookup.
+pub fn decode_nodes(raw string) []string {
+	mut out := []string{}
+	for line in raw.split_into_lines() {
+		if out.len >= 512 {
+			break
+		}
+		node := line.trim_space()
+		at := node.last_index(':') or { continue }
+		if at <= 0 || at >= node.len - 1 || !is_all_digits(node[at + 1..]) {
+			continue
+		}
+		out << node
+	}
+	return out
+}
+
+fn is_all_digits(s string) bool {
+	for c in s {
+		if c < `0` || c > `9` {
+			return false
+		}
+	}
+	return s.len > 0
+}
+
+pub fn (mut d Dht) remember(addr string) {
+	if addr == '' || addr in d.nodes {
+		return
+	}
+	if d.nodes.len >= 512 {
+		d.nodes = d.nodes[1..]
+	}
+	d.nodes << addr
+}
+
+pub fn (mut d Dht) set_entry_points(addrs []string) {
+	for addr in addrs {
+		d.remember(addr)
+	}
+}
+
+pub fn (mut d Dht) save(path string) ! {
+	tmp := path + '.tmp'
+	os.write_file(tmp, encode_nodes(d.nodes)) or {
+		return error('dht: cannot write ${tmp}: ${err.msg()}')
+	}
+	os.mv(tmp, path) or { return error('dht: cannot rename saved nodes: ${err.msg()}') }
+}
+
+pub fn (mut d Dht) load(path string) ! {
+	if !os.exists(path) {
+		return
+	}
+	raw := os.read_file(path) or { return error('dht: cannot read ${path}: ${err.msg()}') }
+	d.nodes = decode_nodes(raw)
 }
 
 pub fn new_dht() &Dht {
@@ -116,7 +193,7 @@ fn collect_reply(reply BValue, tid string, mut peers []Peer, mut queue []string,
 // find_peers walks bootstrap nodes for peers advertising info_hash. Up to eight
 // KRPC queries run at once; a slow node no longer serialises the whole lookup.
 pub fn (mut d Dht) find_peers(info_hash []u8) ![]Peer {
-	mut queue := dht_bootstrap.clone()
+	mut queue := if d.nodes.len > 0 { d.nodes.clone() } else { dht_bootstrap.clone() }
 	mut seen := map[string]bool{}
 	mut peers := []Peer{}
 	for round := 0; round < 4 && queue.len > 0; round++ {
@@ -145,6 +222,9 @@ pub fn (mut d Dht) find_peers(info_hash []u8) ![]Peer {
 				collect_reply(value, reply.tid, mut peers, mut queue, mut seen)
 			}
 		}
+	}
+	for addr in queue {
+		d.remember(addr)
 	}
 	return peers
 }

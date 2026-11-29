@@ -2,6 +2,7 @@ module rpc
 
 import fluxdl.plan
 import fluxdl.session
+import fluxdl.torrent
 import fluxdl.transfer
 import encoding.base64
 import json2
@@ -380,6 +381,36 @@ fn test_force_sequential_expands_one_uri_into_separate_rows() {
 	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f[1-2].bin"],{"force-sequential":"true"}]}')
 	assert any_str(result_of(raw)).len == 16, raw
 	assert m.downloads.len == 2, 'two concrete URIs, two rows: ${m.downloads.len}'
+}
+
+fn test_follow_torrent_mem_keeps_the_metainfo_without_a_worker() {
+	mut m := new_test_manager('')
+	mut opts := map[string]string{}
+	opts['follow-torrent'] = 'mem'
+	mut meta := torrent.parse(tiny_torrent()) or { panic(err.msg()) }
+	gid := m.add_torrent(&meta, opts) or { panic(err.msg()) }
+	assert m.torrents.len == 1, 'the parsed document is owned in memory: ${m.torrents.len}'
+	stored := m.torrents[gid] or { panic('follow-torrent=mem lost the document') }
+	assert stored.name == 'hello', stored.name
+	assert !m.downloads[gid].uri.starts_with('magnet:?xt=urn:btih:hello'), 'the magnet URI uses the hash, not the name'
+}
+
+fn test_add_metalink_attaches_chunk_checks_to_the_gid() {
+	mut m := new_test_manager('')
+	dir := os.join_path(os.temp_dir(), 'fluxdl-rpc-test')
+	path := os.join_path(dir, 'chunks.metalink')
+	xml := '<metalink version="3.0"><files><file name="abc.bin">' +
+		'<url>https://example.test/abc.bin</url>' +
+		'<chunk length="3"><hash type="sha256">ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</hash></chunk>' +
+		'</file></files></metalink>'
+	os.write_file(path, xml) or { panic(err.msg()) }
+	payload := '{"jsonrpc":"2.0","id":1,"method":"aria2.addMetalink","params":["${path.replace('\\', '\\\\')}"]}'
+	raw := m.handle_payload(payload)
+	gids := any_arr(result_of(raw))
+	assert gids.len == 1, raw
+	gid := any_str(gids[0])
+	assert m.chunk_checks[gid].len == 1, 'the chunk hash travels with the row: ${m.chunk_checks[gid].len}'
+	assert m.chunk_checks[gid][0].algo == 'sha256', m.chunk_checks[gid][0].algo
 }
 
 fn test_mirror_probes_update_the_server_stats_table() {

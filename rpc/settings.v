@@ -6,6 +6,7 @@
 module rpc
 
 import fluxdl.config
+import fluxdl.metalink
 import fluxdl.plan
 import fluxdl.util
 import os
@@ -49,6 +50,25 @@ fn (mut m Manager) load_server_stats() {
 		m.server_stats[s.uri] = s
 	}
 	m.notice('server stats loaded ${m.server_stats.len} row(s)')
+}
+
+// store_metalink keeps a parsed document in memory for follow-metalink=mem:
+// the caller owns it in this process and no network worker is started.
+pub fn (mut m Manager) store_metalink(files []metalink.MetalinkFile) !string {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if m.order.len >= max_downloads {
+		return error('queue full')
+	}
+	m.counter++
+	mut gid := m.counter.str()
+	for gid.len < 16 {
+		gid = '0' + gid
+	}
+	m.metalinks[gid] = files.clone()
+	return gid
 }
 
 // record_server folds one probe into the feedback table. Round trips are

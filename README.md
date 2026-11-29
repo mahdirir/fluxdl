@@ -73,9 +73,9 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **The JSON-RPC subset Fluxget calls** | `addUri`, `tellStatus`, `tellActive/Waiting/Stopped`, pause/unpause, remove, `getFiles`, `getUris`, `getOption`, `changeOption`, global stat/options, `saveSession`, `shutdown`, `system.multicall`, `system.listMethods`, plus `addTorrent`, `addMagnet`, `addMetalink` and `getNotices` — on the same loopback POST shape, with string-valued numbers and the leading `token:` argument. |
 | **FTP** | An `ftp://` URL uses a `net.ftp`-backed fetcher. Whole-file only, because V's FTP client has no range REST. |
 | **BitTorrent core** | Bencode, `.torrent` metadata, HTTP trackers, the peer wire protocol, rarest-first piece selection and SHA1 verification of every piece. |
-| **Metalink and checksums** | Metalink 4 files and URLs, plus `md5`/`sha1`/`sha256` verification of a completed download. |
+| **Metalink and checksums** | Metalink 3/4 files, URLs, preferences and chunk hashes, plus `md5`/`sha1`/`sha256` verification of a completed download. |
 | **SFTP** | `sftp://` URLs use an argv-based `sftp` client through a batch file; no shell quoting. |
-| **BitTorrent discovery and seeding** | DHT fallback, PEX and magnet metadata exchange; opt-in seeding over inbound TCP. |
+| **BitTorrent discovery and seeding** | DHT fallback with saved nodes, PEX, LPD, UDP and multiple HTTP trackers, web seeds, magnet metadata exchange; opt-in seeding with ratio/time limits. |
 | **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. |
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
@@ -156,7 +156,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 144 tests across sixteen test files
+v test .                  # 160 tests across eighteen test files
 v fmt -w .                # v fmt is law
 ```
 

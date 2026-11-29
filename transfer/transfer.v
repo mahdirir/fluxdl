@@ -8,6 +8,7 @@
 // in a unit test, which is why those rules are here and not in the HTTP code.
 module transfer
 
+import fluxdl.checksum
 import fluxdl.plan
 import os
 import sync
@@ -38,6 +39,15 @@ pub interface Fetcher {
 	fetch(url string, seg plan.Segment, path string) !i64
 }
 
+// ChunkCheck is one Metalink chunk hash, verified before the download is
+// reported complete. A mismatch fails the download like a whole-file checksum.
+pub struct ChunkCheck {
+pub:
+	algo   string
+	digest string
+	length i64
+}
+
 // Options are the per-download knobs Fluxget exposes.
 pub struct Options {
 pub:
@@ -51,7 +61,9 @@ pub:
 	// stream_selector orders the queued pieces: `inorder`, `random` or `geom`
 	// (preview). The default is sequential.
 	stream_selector string
-	cancel          &Cancel = unsafe { nil }
+	// chunk_checks are verified after the workers finish and before success.
+	chunk_checks []ChunkCheck
+	cancel       &Cancel = unsafe { nil }
 	// timeout_sec bounds one HTTP response read; 0 keeps net.http's default.
 	timeout_sec int
 	// speed_limit caps bytes/sec for this download; 0 means unlimited.
@@ -182,6 +194,7 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 			return error('transfer: 1 segment(s) failed: ${err.msg()}')
 		}
 		progress.add(n)
+		verify_chunks(path, opts.chunk_checks) or { return err }
 		return n
 	}
 
@@ -255,7 +268,28 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 	if failures > 0 {
 		return error('transfer: ${failures} segment(s) failed: ${first_error}')
 	}
+	verify_chunks(path, opts.chunk_checks) or { return err }
 	return written
+}
+
+fn verify_chunks(path string, checks []ChunkCheck) ! {
+	if checks.len == 0 {
+		return
+	}
+	bytes := os.read_bytes(path) or { return error('transfer: cannot read ${path} for chunk checks') }
+	mut offset := 0
+	for chunk in checks {
+		if chunk.length <= 0 || offset + int(chunk.length) > bytes.len {
+			return error('transfer: chunk range is out of bounds')
+		}
+		got := checksum.hash_bytes(bytes[offset..offset + int(chunk.length)], chunk.algo) or {
+			return error(err.msg())
+		}
+		if got != chunk.digest {
+			return error('transfer: chunk ${offset} failed ${chunk.algo} verification')
+		}
+		offset += int(chunk.length)
+	}
 }
 
 fn cancel_requested(c &Cancel) bool {

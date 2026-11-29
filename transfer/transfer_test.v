@@ -1,5 +1,6 @@
 module transfer
 
+import fluxdl.checksum
 import fluxdl.config
 import fluxdl.plan
 import net.http
@@ -168,6 +169,36 @@ pub fn (f SplitFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	file.write(buf)!
 	file.close()
 	return seg.len()
+}
+
+fn test_a_bad_chunk_hash_fails_the_download() {
+	p := scratch('chunked.bin')
+	mut payload := []u8{len: 10}
+	for i in 0 .. payload.len {
+		payload[i] = u8(i % 251)
+	}
+	good := checksum.hash_bytes(payload, 'sha256') or { panic(err.msg()) }
+	mut f := &FakeFetcher{ length: 100 }
+	mut progress := &Progress{}
+	n := download('https://example.test/c.bin', 100, 0, p, Options{
+		connections:  1
+		chunk_checks: [ChunkCheck{ algo: 'sha256', digest: good, length: 10 }]
+	}, f, mut progress) or {
+		assert false, err.msg()
+		return
+	}
+	assert n == 100, 'a valid chunk must not change the byte count: ${n}'
+	os.rm(p) or {}
+	mut bad := &FakeFetcher{ length: 100 }
+	mut ignored := &Progress{}
+	download('https://example.test/c.bin', 100, 0, p, Options{
+		connections:  1
+		chunk_checks: [ChunkCheck{ algo: 'sha256', digest: '0000000000000000000000000000000000000000000000000000000000000000', length: 10 }]
+	}, bad, mut ignored) or {
+		assert err.msg().contains('chunk'), err.msg()
+		return
+	}
+	assert false, 'a corrupt chunk must fail the download'
 }
 
 fn test_a_cookie_file_round_trips_into_the_shared_jar() {
