@@ -1,9 +1,10 @@
-# Extension shapes (not endpoints)
+# Extension shapes
 
 fluxdl owns a loopback JSON-RPC port with one bearer secret. Anything that
 wants to hand work to it should reuse that model instead of inventing a second
-control channel. The shapes below are documentation for integrators; **no
-browser-extension or remote-control endpoint is implemented in this repo**.
+control channel. `POST /handoff` is implemented by the `handoff` module with a
+strict five-method allowlist; the remote-control section below is the shape a
+trusted tunnel should forward to the same loopback port.
 
 ## Browser-extension handoff
 

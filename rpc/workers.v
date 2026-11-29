@@ -32,6 +32,21 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	if follow == 'mem' {
 		m.torrents[gid] = meta
 	}
+	if m.sandbox_active() {
+		mut paths := []string{}
+		for file in meta.files {
+			paths << file.path
+		}
+		if !m.sandbox_policy.allows_file_paths(paths) {
+			m.mu.unlock()
+			return error('sandbox: torrent file paths exceed policy')
+		}
+		output := os.join_path(os.real_path(dir), link.safe_name(meta.name))
+		if !m.sandbox_policy.allows_output_path(output) {
+			m.mu.unlock()
+			return error('sandbox: torrent output path outside the policy root')
+		}
+	}
 	d := Download{
 		gid:           gid
 		uri:           'magnet:?xt=urn:btih:${hex.encode(meta.info_hash_raw, hex.EncodeParams{})}'
@@ -122,6 +137,8 @@ fn (m &Manager) torrent_config_locked(per map[string]string) torrent.ClientConfi
 		dht_data:            pick('dht-file-path')
 		dht_entry_points:    split_csv(pick('dht-entry-point'))
 		lpd:                 util.is_truthy(pick('bt-lpd'))
+		transport:           pick('bt-transport')
+		encryption:          pick('bt-encryption')
 	}
 }
 

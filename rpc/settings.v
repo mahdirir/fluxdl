@@ -8,8 +8,35 @@ module rpc
 import fluxdl.config
 import fluxdl.metalink
 import fluxdl.plan
+import fluxdl.sandbox
 import fluxdl.util
 import os
+
+// configure_sandbox turns the boundary on when FLUXDL_SANDBOX is set. The
+// embedder can then install a child-process Runner; without one, only the pure
+// size and path rules are enforced and parsing remains in this process.
+pub fn (mut m Manager) configure_sandbox() {
+	if os.getenv('FLUXDL_SANDBOX') == '' {
+		return
+	}
+	root := os.real_path(m.options['dir'])
+	policy := sandbox.default_policy()
+	m.sandbox_policy = sandbox.Policy{
+		max_metainfo_bytes:   policy.max_metainfo_bytes
+		max_peer_frame_bytes: policy.max_peer_frame_bytes
+		max_files:            policy.max_files
+		max_path_depth:       policy.max_path_depth
+		output_root:          root
+	}
+}
+
+pub fn (mut m Manager) set_sandbox_runner(runner sandbox.Runner) {
+	m.sandbox_runner = runner
+}
+
+fn (m &Manager) sandbox_active() bool {
+	return m.sandbox_policy.output_root != ''
+}
 
 // apply_overrides merges a parsed --conf file into the global options before
 // the server starts. After startup these maps are mutex-guarded.

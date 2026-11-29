@@ -42,6 +42,25 @@ pub:
 	dht_data            string
 	dht_entry_points    []string
 	lpd                 bool
+	// transport is "tcp" (default) or "utp". encryption is "false" (default),
+	// "true" or "prefer" (encrypted first, TCP fallback).
+	transport  string
+	encryption string
+}
+
+fn connect_peer(peer Peer, info_hash []u8, peer_id string, transport string, encryption string) !&Conn {
+	if transport == 'utp' {
+		return handshake_utp(peer, info_hash, peer_id)
+	}
+	if encryption == 'true' {
+		return handshake_encrypted(peer, info_hash, peer_id)
+	}
+	if encryption == 'prefer' {
+		return handshake_encrypted(peer, info_hash, peer_id) or {
+			return handshake(peer, info_hash, peer_id)
+		}
+	}
+	return handshake(peer, info_hash, peer_id)
 }
 
 // piece_order is pure: higher priority first, then rarest-first as the
@@ -211,7 +230,7 @@ pub fn resolve_magnet(magnet &Torrent) !&Torrent {
 		return error('torrent: no peers from tracker or DHT for magnet')
 	}
 	for peer in peers {
-		mut conn := handshake(peer, magnet.info_hash_raw, peer_id) or { continue }
+		mut conn := connect_peer(peer, magnet.info_hash_raw, peer_id, 'tcp', 'false') or { continue }
 		metadata := fetch_metadata(mut conn, magnet.info_hash_raw) or {
 			conn.close()
 			continue
@@ -335,7 +354,7 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		if conns.len >= limit {
 			break
 		}
-		mut conn := handshake(peer, meta.info_hash_raw, peer_id) or { continue }
+		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption) or { continue }
 		conn.wait_until_unchoke() or {
 			conn.close()
 			continue
@@ -358,7 +377,7 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		if conns.len >= limit {
 			break
 		}
-		mut conn := handshake(peer, meta.info_hash_raw, peer_id) or { continue }
+		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption) or { continue }
 		conn.wait_until_unchoke() or {
 			conn.close()
 			continue

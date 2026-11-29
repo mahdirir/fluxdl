@@ -75,16 +75,31 @@ pub fn serve(addr string, secret string, session_path string, no_torrent bool) {
 // Keeping one entry point means the CLI and any future embedder get the same
 // startup order: options, credentials, session, input file, then readiness.
 pub fn serve_with_options(addr string, secret string, session_path string, no_torrent bool, overrides map[string]string, log_path string) {
+	serve_with_factory(addr, secret, session_path, no_torrent, overrides, log_path, default_handler)
+}
+
+fn default_handler(manager &Manager) http.Handler {
+	return &Handler{ manager: manager }
+}
+
+pub type HandlerFactory = fn (manager &Manager) http.Handler
+
+// serve_with_factory keeps one startup order but lets a caller install a
+// dispatching handler (for example one that also serves the handoff endpoint).
+// The factory must not import rpc from a module that rpc imports: handoff
+// depends on rpc, so the dispatcher is built by main, not here.
+pub fn serve_with_factory(addr string, secret string, session_path string, no_torrent bool, overrides map[string]string, log_path string, factory HandlerFactory) {
 	mut manager := new_manager(secret, session_path)
 	manager.no_torrent = no_torrent
 	manager.apply_overrides(overrides, log_path)
+	manager.configure_sandbox()
 	manager.load_startup_files()
 	manager.restore_session()
 	manager.ready = true
 	go manager.supervise()
 	mut server := http.Server{
 		addr:                 addr
-		handler:              &Handler{ manager: manager }
+		handler:              factory(manager)
 		show_startup_message: false
 	}
 	server.listen_and_serve()

@@ -9,6 +9,7 @@ module rpc
 import fluxdl.config
 import fluxdl.metalink
 import fluxdl.plan
+import fluxdl.sandbox
 import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.transports
@@ -67,6 +68,7 @@ struct RowsCache {
 // Manager owns the queue and the settings document. It is shared by the HTTP
 // server's worker threads: map reads and writes take mu. Workers snapshot the
 // values they need under mu and never read a map after releasing it.
+@[heap]
 pub struct Manager {
 pub mut:
 	mu           sync.Mutex
@@ -96,6 +98,11 @@ pub mut:
 	// untrusted swarm data in the desktop's process. The CLI ships a
 	// --without-torrent flag for it; the default stays enabled.
 	no_torrent bool
+	// sandbox_policy is opt-in: an empty output_root keeps the old in-process
+	// behaviour. Fluxget can set a policy and a child-process Runner before
+	// serving to move untrusted swarm parsing out of the app's process.
+	sandbox_policy sandbox.Policy
+	sandbox_runner ?sandbox.Runner
 	// netrc is parsed once at startup; every worker shares the snapshot.
 	netrc map[string]config.Auth
 	// log_path and cookie_path come from --log/--conf. Both are user-owned
@@ -156,6 +163,8 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['bt-lpd'] = 'false'
 	opts['bt-metadata-only'] = 'false'
 	opts['bt-prioritize-piece'] = ''
+	opts['bt-transport'] = 'tcp'
+	opts['bt-encryption'] = 'false'
 	opts['bt-save-metadata'] = ''
 	opts['bt-load-saved-metadata'] = ''
 	opts['dht-entry-point'] = ''
@@ -211,26 +220,27 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['supervisor-interval'] = '30'
 	opts['stall-timeout'] = '300'
 	return &Manager{
-		downloads:    map[string]Download{}
-		order:        []
-		options:      opts
-		netrc:        map[string]config.Auth{}
-		server_stats: map[string]plan.ServerStat{}
-		torrents:     map[string]&torrent.Torrent{}
-		metalinks:    map[string][]metalink.MetalinkFile{}
-		chunk_checks: map[string][]transfer.ChunkCheck{}
-		session_path: session_path
-		secret:       secret
-		fetcher:      fetcher
-		http:         fetcher
-		registry:     transports.with_http(fetcher)
-		read_only:    read_only
-		status_cache: map[string]StatusCache{}
-		row_lists:    map[string]RowsCache{}
-		responses:    map[string]ResponseCache{}
-		cancels:      map[string]&transfer.Cancel{}
-		started_at:   map[string]i64{}
-		auto_start:   true
-		session_id:   'fluxdl-${os.getpid()}-${i64(time.sys_mono_now())}'
+		downloads:      map[string]Download{}
+		order:          []
+		options:        opts
+		netrc:          map[string]config.Auth{}
+		server_stats:   map[string]plan.ServerStat{}
+		torrents:       map[string]&torrent.Torrent{}
+		metalinks:      map[string][]metalink.MetalinkFile{}
+		chunk_checks:   map[string][]transfer.ChunkCheck{}
+		session_path:   session_path
+		secret:         secret
+		fetcher:        fetcher
+		http:           fetcher
+		registry:       transports.with_http(fetcher)
+		read_only:      read_only
+		status_cache:   map[string]StatusCache{}
+		row_lists:      map[string]RowsCache{}
+		responses:      map[string]ResponseCache{}
+		cancels:        map[string]&transfer.Cancel{}
+		started_at:     map[string]i64{}
+		auto_start:     true
+		session_id:     'fluxdl-${os.getpid()}-${i64(time.sys_mono_now())}'
+		sandbox_policy: sandbox.default_policy()
 	}
 }

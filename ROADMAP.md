@@ -84,7 +84,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 171 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 243 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,14 +106,16 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 171 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 243 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
-| **Still absent** | uTP and protocol encryption. These are documented non-goals, not silent stalls. |
+| **Added later** | A minimal BEP 29 uTP channel (`-u`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
+| **Still absent** | Congestion control/retransmission in uTP, an incoming encrypted-connection path, and privacy-grade guarantees (MSE is obfuscation, not secrecy) |
 
-**Security note:** this client parses untrusted data from strangers in the same
-process as the user's files. The open question from the original roadmap is
-still open: a sandbox boundary is needed before this is enabled by default in
-the desktop app.
+**Security note:** this client still parses swarm data in the same process as
+the user's files. The new `sandbox/` module supplies the pure capability checks
+and a `Runner` interface for a child process; `FLUXDL_SANDBOX=1` turns the
+checks on for CLI/RPC torrents, but fluxdl ships no process Runner by design —
+the desktop embedder must supply one before torrent is default-on.
 
 ## Milestone 6 — Metalink, checksums ✅ DONE
 
@@ -200,14 +202,15 @@ chunk checksum verification complete the document path.
 
 `select-file` now writes real multi-file output (with `index-out` overrides),
 and `bt-prioritize-piece` understands `head=N`, `tail=N`, `N-M` and single
-indices. Honest limit: no live swarm test is in `v test`; all swarm rules are
-proved with pure decoders and fixtures.
+indices. Env-gated live paths (`FLUXDL_LIVE_URL`, `FLUXDL_LIVE_TORRENT`,
+`FLUXDL_LIVE_MANIFEST`) exercise the real network at ≤1 MiB when explicitly
+enabled; the default `v test` run stays offline.
 
 | | |
 |---|---|
 | **Adds** | UDP tracker, web-seeding (BEP19), multi-tracker (`bt-tracker`/`bt-exclude-tracker`), DHT routing-table persistence (`dht.dat`/`dht6.dat` + `dht-entry-point`), LPD, `bt-max-peers`/`bt-request-peer-speed-limit`, `seed-ratio`/`seed-time`, `select-file`/`index-out` selective download, `bt-prioritize-piece`, `bt-save-metadata`/`bt-load-saved-metadata`/`bt-metadata-only`, `follow-torrent`/`follow-metalink` `mem`, Metalink 3.0 + `metalink-location`/`language`/`protocol`/`os` prefs + chunk-checksum validation mid-download + `.sig` save + `metalink-base-uri` |
 | **Proves** | tracker/parse tests stay offline; swarm tests behind env-gated ≤1 MiB cap like the existing 1 MiB suite |
-| **Still absent** | uTP and protocol encryption — documented non-goals, still need a sandbox boundary before default-on in the desktop app |
+| **Still absent** | A process-level sandbox Runner (supplied by the embedder); uTP is minimal and MSE is obfuscation-only |
 
 ## Milestone 11 — media and integration ✅ DONE
 
@@ -218,10 +221,11 @@ appended in order (TS concat and MP4 init + numbered segments), and WebVTT can
 be exported as `.srt`. A bounded segment count and per-segment size cap keep a
 hostile playlist from consuming the disk.
 
-Scheduler/queues and OS-level restart remain Fluxget's job. The browser-extension
-handoff and remote-control shape are documented extensions of the same loopback
-secret model, not implemented endpoints. Hoster/captcha plugins, DRM
-circumvention, site spiders and video-site extractors remain declared non-goals.
+OS-level restart remains Fluxget's job; the pure `scheduler/` module supplies
+priority/category/time-window rules a caller applies. `POST /handoff` is a real
+loopback endpoint with a five-method allowlist; `handoff/` documents and
+enforces the remote-control shape. Hoster/captcha plugins, DRM circumvention,
+site spiders and video-site extractors remain declared non-goals.
 
 | | |
 |---|---|

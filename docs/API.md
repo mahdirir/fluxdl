@@ -1,6 +1,6 @@
 # V module API
 
-fluxdl is a V package with fourteen public modules. Install it with
+fluxdl is a V package with seventeen public modules. Install it with
 `v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
@@ -16,7 +16,7 @@ short prefix `fluxdl.*`. See [PACKAGE.md](PACKAGE.md) for installation details.
 - Fallible functions return `!T`. The error strings below are quoted exactly as
   the code produces them, with the `module: ` prefix intact, so a caller can
   match on them.
-- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`, `media`) never
+- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`, `media`, `sandbox`, `scheduler`, `handoff` parsers) never
   touch the network. Anything that does is behind `transfer`, `ftp`, `sftp`,
   `torrent` or `rpc`, and `v test` never opens a socket.
 - An empty plan, an empty queue and an empty peer list are normal values, not
@@ -428,6 +428,50 @@ The parsers are pure; `MediaFetcher` is the network implementation behind a
 Segment counts and per-segment sizes are bounded; a hostile manifest cannot
 turn one URL into unbounded disk use. Variant/audio/subtitle selection is by
 the preferences struct; a missing dimension means "any".
+
+## sandbox — untrusted-data capability boundary
+
+```v
+import mahdirir.fluxdl.sandbox
+```
+
+Pure size/count/path rules plus a `Runner` interface an embedder implements to
+parse swarm data in a child process. fluxdl ships no Runner on purpose.
+
+| Symbol | Purpose |
+|---|---|
+| `Policy`, `default_policy()` | byte caps, file count/depth, anchored output root; zero means "broken", never "unlimited" |
+| `allows_metainfo_bytes`, `allows_peer_frame_bytes`, `allows_file_paths`, `allows_output_path` | reject before decoding; paths are component-wise and lexical |
+| `Job`, `gate(job) !`, `dispatch(runner, job)` | gate untrusted bytes, then optionally hand them to the embedder |
+
+Enable the checks for CLI/RPC torrents with `FLUXDL_SANDBOX=1`.
+
+## scheduler — pure queue rules
+
+```v
+import mahdirir.fluxdl.scheduler
+```
+
+No clock, sockets or goroutines: the caller supplies the current second and
+applies the decision.
+
+| Symbol | Purpose |
+|---|---|
+| `Category`, `Candidate`, `TimeWindow`, `WindowRule` | priority, category cap, half-open seconds-of-day windows |
+| `order_by_priority`, `admit` | higher priority first then FIFO; start/hold decision with window caps |
+| `second_of_day`, `contains`, `cap_for_second` | pure time helpers (negative epochs and midnight wrap handled) |
+
+## handoff — restricted loopback endpoint
+
+```v
+import mahdirir.fluxdl.handoff
+```
+
+`build`/`build_with_header` validate a browser call against the same secret
+and a five-method allowlist (`addUri`, `tellStatus`, `tellActive`, `remove`,
+`getNotices`). `Handler.handle(req)` serves `POST /handoff` on loopback only,
+refusing non-loopback peers, Host and Origin, and redacting the token from
+errors. `serve` installs it through `rpc.serve_with_factory`.
 
 ## util — shared validators
 

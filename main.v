@@ -9,15 +9,18 @@ module main
 
 import os
 import fluxdl.config
+import fluxdl.handoff
 import fluxdl.link
 import fluxdl.metalink
 import fluxdl.plan
 import fluxdl.rpc
+import fluxdl.sandbox
 import fluxdl.torrent
 import fluxdl.transports
 import fluxdl.session
 import fluxdl.transfer
 import fluxdl.util
+import net.http
 
 fn usage() {
 	print('fluxdl ${rpc.version} - a download engine in pure V
@@ -36,8 +39,9 @@ fn usage() {
       Fetch a URL with N ranges, writing one file. Resumes from the bytes
       already on disk.
 
-  fluxdl torrent <path> [-d dir]
+  fluxdl torrent <path> [-d dir] [-u] [-e false|true|prefer]
       Download a .torrent over HTTP trackers and the peer wire protocol.
+      -u uses minimal uTP; -e enables MSE/PE-style stream obfuscation.
 
   fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds]
       Serve a completed torrent to inbound peers, optionally until a seed ratio
@@ -47,7 +51,7 @@ fn usage() {
       Print the files, URLs and hashes a Metalink document declares.
 
   fluxdl serve [--addr 127.0.0.1:9009] [--secret token] [--session path] [--without-torrent]
-      Run the loopback JSON-RPC server that Fluxget talks to. --without-torrent disables addTorrent/addMagnet for deployments without a swarm sandbox.
+      Run the loopback JSON-RPC server that Fluxget talks to. --without-torrent disables addTorrent/addMagnet for deployments without a swarm sandbox. POST /handoff serves the restricted browser-extension subset on the same secret.
 
   fluxdl --conf path --log path <command> ...
       Global flags: read aria2-style key=value options from a file and append
@@ -55,6 +59,73 @@ fn usage() {
 
   fluxdl --version
 ')
+}
+
+// Dispatcher keeps the original JSON-RPC handler untouched and adds the
+// browser handoff route. Everything else, including /health, stays with rpc.
+struct Dispatcher {
+	rpc     &rpc.Handler
+	handoff &handoff.Handler
+}
+
+fn (mut d Dispatcher) handle(req http.Request) http.Response {
+	path := req.url
+	q := path.index('?') or { path.len }
+	if path[..q] == handoff.path {
+		return d.handoff.handle(req)
+	}
+	return d.rpc.handle(req)
+}
+
+fn make_dispatcher(manager &rpc.Manager) http.Handler {
+	return &Dispatcher{
+		rpc:     &rpc.Handler{ manager: manager }
+		handoff: &handoff.Handler{ manager: manager }
+	}
+}
+
+// sandbox_policy_for makes the pure boundary opt-in for CLI torrent commands.
+// Without the env var the old in-process behaviour is unchanged.
+fn sandbox_policy_for(dir string) ?sandbox.Policy {
+	if os.getenv('FLUXDL_SANDBOX') == '' {
+		return none
+	}
+	base := sandbox.default_policy()
+	return sandbox.Policy{
+		max_metainfo_bytes:   base.max_metainfo_bytes
+		max_peer_frame_bytes: base.max_peer_frame_bytes
+		max_files:            base.max_files
+		max_path_depth:       base.max_path_depth
+		output_root:          os.real_path(dir)
+	}
+}
+
+fn gate_metainfo(raw []u8, policy sandbox.Policy) {
+	job := sandbox.Job{
+		kind:   sandbox.kind_metainfo
+		input:  raw
+		policy: policy
+	}
+	sandbox.gate(job) or {
+		eprintln('fluxdl: ${err.msg()}')
+		exit(1)
+	}
+}
+
+fn check_torrent_paths(meta &torrent.Torrent, dir string, policy sandbox.Policy) {
+	mut paths := []string{}
+	for file in meta.files {
+		paths << file.path
+	}
+	if !policy.allows_file_paths(paths) {
+		eprintln('fluxdl: sandbox: a torrent file path is outside the policy')
+		exit(1)
+	}
+	output := os.join_path(os.real_path(dir), link.safe_name(meta.name))
+	if !policy.allows_output_path(output) {
+		eprintln('fluxdl: sandbox: torrent output is outside ${policy.output_root}')
+		exit(1)
+	}
 }
 
 // global_flags strips --conf and --log before command dispatch. Both are
@@ -307,9 +378,15 @@ fn cmd_seed(args []string) {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}
+	if policy := sandbox_policy_for(dir) {
+		gate_metainfo(raw.bytes(), policy)
+	}
 	meta := torrent.parse(raw.bytes()) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
+	}
+	if policy := sandbox_policy_for(dir) {
+		check_torrent_paths(meta, dir, policy)
 	}
 	println('seeding ${meta.name} on ${port}')
 	torrent.seed_with_limits(meta, dir, port, ratio, seconds) or {
@@ -327,18 +404,39 @@ fn cmd_torrent(args []string) {
 	if dir == '' {
 		dir = os.getwd()
 	}
-	if args.len > 2 && args[1] == '-d' {
-		dir = args[2]
+	mut transport := 'tcp'
+	mut encryption := 'false'
+	mut i := 1
+	for i < args.len {
+		if args[i] == '-d' && i + 1 < args.len {
+			i++
+			dir = args[i]
+		} else if args[i] == '-u' {
+			transport = 'utp'
+		} else if args[i] == '-e' && i + 1 < args.len {
+			i++
+			encryption = args[i]
+		}
+		i++
 	}
 	raw := os.read_file(args[0]) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}
+	if policy := sandbox_policy_for(dir) {
+		gate_metainfo(raw.bytes(), policy)
+	}
 	meta := torrent.parse(raw.bytes()) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}
-	path := torrent.download(meta, dir) or {
+	if policy := sandbox_policy_for(dir) {
+		check_torrent_paths(meta, dir, policy)
+	}
+	path := torrent.download_with_config(meta, dir, torrent.ClientConfig{
+		transport:  transport
+		encryption: encryption
+	}) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}
@@ -411,6 +509,10 @@ fn cmd_serve(args []string, conf_path string, log_path string) {
 		}
 		i++
 	}
-	println('fluxdl ${rpc.version} listening on ${addr} (JSON-RPC POST /jsonrpc)')
-	rpc.serve_with_options(addr, secret, session_path, no_torrent, read_global_conf(conf_path), log_path)
+	if !handoff.is_loopback_host(addr) {
+		eprintln('fluxdl: refusing to serve the bearer token on a non-loopback address: ${addr}')
+		exit(1)
+	}
+	println('fluxdl ${rpc.version} listening on ${addr} (JSON-RPC POST /jsonrpc, handoff POST /handoff)')
+	rpc.serve_with_factory(addr, secret, session_path, no_torrent, read_global_conf(conf_path), log_path, make_dispatcher)
 }

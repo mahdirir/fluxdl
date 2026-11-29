@@ -108,13 +108,23 @@ curl -s -X POST http://127.0.0.1:9009/jsonrpc `
   -d '{"jsonrpc":"2.0","id":1,"method":"aria2.getVersion","params":["token:change-me"]}'
 ```
 
+`POST /handoff` serves a restricted subset (`addUri`, `tellStatus`,
+`tellActive`, `remove`, `getNotices`) for a browser extension's native host,
+using the same token and loopback-only checks. See [EXTENSIONS.md](EXTENSIONS.md).
+
 See [RPC.md](RPC.md) for every method and its shape.
 
-### `fluxdl torrent <path> [-d dir]`
+### `fluxdl torrent <path> [-d dir] [-u] [-e false|true|prefer]`
 
 Downloads a `.torrent` — or a magnet URI with `xt=urn:btih:...` — using HTTP
 trackers, DHT fallback, PEX and the peer wire protocol. Pieces are chosen
-rarest-first and verified against the SHA1 hashes in the metainfo.
+rarest-first and verified against the SHA1 hashes in the metainfo. `-u` selects
+the minimal uTP channel; `-e` selects MSE/PE-style obfuscation (`prefer` falls
+back to TCP). Neither is a privacy or libutp-equivalent implementation.
+
+`FLUXDL_SANDBOX=1` enables the pure capability checks from `sandbox/` before
+parsing the torrent and before writing its file paths. The daemon accepts the
+same switch; an embedder can supply a child-process `Runner` before serving.
 
 ### `fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds]`
 

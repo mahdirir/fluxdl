@@ -16,14 +16,53 @@ pub:
 	payload []u8
 }
 
+// Wire is the byte stream a peer handshake and message loop need. TCP is the
+// default; uTP and encrypted streams are adapters over the same interface.
+pub interface Wire {
+mut:
+	read(mut buf []u8) !int
+	write(data []u8) !
+	close()
+}
+
 pub struct Conn {
 mut:
-	conn      &net.TcpConn
+	conn &net.TcpConn
+	// wire is set for transports that are not a plain TCP socket. Keeping the
+	// TCP field intact preserves the existing tests and seed path.
+	wire      Wire
+	wire_set  bool
 	bitfield  []u8
 	choked    bool = true
 	pex_peers []Peer
 	// request_delay_ns paces block requests for bt-request-peer-speed-limit.
 	request_delay_ns i64
+}
+
+fn (mut c Conn) read_bytes(mut buf []u8) !int {
+	if c.wire_set {
+		mut wire := c.wire
+		return wire.read(mut buf)
+	}
+	return c.conn.read(mut buf)!
+}
+
+fn (mut c Conn) write_bytes(data []u8) ! {
+	if c.wire_set {
+		mut wire := c.wire
+		wire.write(data)!
+		return
+	}
+	c.conn.write(data)!
+}
+
+fn (mut c Conn) close_connection() {
+	if c.wire_set {
+		mut wire := c.wire
+		wire.close()
+		return
+	}
+	c.conn.close() or {}
 }
 
 fn be32(data []u8) int {
@@ -79,7 +118,7 @@ fn (mut c Conn) read_exact(mut buf []u8) ! {
 	mut got := 0
 	for got < buf.len {
 		mut slice := unsafe { buf[got..] }
-		n := c.conn.read(mut slice)!
+		n := c.read_bytes(mut slice)!
 		if n <= 0 {
 			return error('torrent: peer closed mid-message')
 		}
@@ -119,7 +158,7 @@ fn (mut c Conn) send_message(id u8, payload []u8) ! {
 	put_be32(mut msg, payload.len + 1)
 	msg << id
 	msg << payload
-	c.conn.write(msg)!
+	c.write_bytes(msg)!
 }
 
 pub fn (mut c Conn) interested() ! {
@@ -211,6 +250,6 @@ pub fn (mut c Conn) piece(t &Torrent, index int) ![]u8 {
 	return data
 }
 
-pub fn (c &Conn) close() {
-	c.conn.close() or {}
+pub fn (mut c Conn) close() {
+	c.close_connection()
 }

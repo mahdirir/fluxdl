@@ -41,8 +41,8 @@ fn main() {
 ```
 
 The public modules are `plan`, `link`, `session`, `transfer`, `rpc`, `util`,
-`config`, `checksum`, `metalink`, `media`, `ftp`, `sftp`, `transports` and
-`torrent`. See
+`config`, `checksum`, `metalink`, `media`, `ftp`, `sftp`, `transports`,
+`torrent`, `sandbox`, `scheduler` and `handoff`. See
 [docs/PACKAGE.md](docs/PACKAGE.md) for the API surface and publishing notes.
 
 ## Why a new engine
@@ -80,6 +80,8 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. HTTP/SOCKS5 proxies and mutual TLS (`certificate`, `private-key`, `ca-certificate`) are supported. |
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **HLS and DASH** | `.m3u8`/`.mpd` URLs fetch playlists and append TS or MP4 segments in order, with variant selection, bounded segments and `.srt` export. |
+| **Restricted browser handoff** | `POST /handoff` on the same loopback secret, with a five-method allowlist and sanitised URIs; no arbitrary RPC method reaches the manager. |
+| **Swarm capability boundary** | `FLUXDL_SANDBOX=1` enables pure size/path policy checks before a `.torrent` is parsed; an embedder can install a child-process Runner. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
 
 Fluxget compatibility is deliberate and documented: `getUris` reports one row
@@ -90,9 +92,13 @@ differences are in [the compatibility note](docs/compat/fluxget.md).
 
 Honest, because a list like this is the only thing that makes the list useful.
 
-- **Encrypted BitTorrent streams.** uTP and protocol encryption are not implemented.
+- **Full uTP and privacy-grade torrent encryption.** The built-in uTP is a
+  minimal stop-and-wait channel (no congestion control or retransmission), and
+  MSE/PE-style encryption is obfuscation, not privacy; neither is a libutp or
+  threat-model replacement.
 - **The Fluxget cut-over test.** `platform/contract_test.v` lives in Fluxget and
-  has not been run against this server.
+  has not been run against this server. A local network-free contract test
+  (`rpc/contract_test.v`) covers the same wire shapes here.
 - **External process management.** The daemon has a `/health` readiness check and
   a stall supervisor; Fluxget still owns OS-level restart of the daemon itself.
 
@@ -158,7 +164,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 171 tests across nineteen test files
+v test .                  # 243 tests across twenty-eight test files
 v fmt -w .                # v fmt is law
 ```
 

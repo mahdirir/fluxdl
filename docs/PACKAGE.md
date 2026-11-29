@@ -1,6 +1,6 @@
 # fluxdl as a V package
 
-`fluxdl` is a V package with fourteen public modules and no third-party dependencies.
+`fluxdl` is a V package with seventeen public modules and no third-party dependencies.
 It builds with V 0.5.2.
 
 ## Install
@@ -51,7 +51,10 @@ component (`plan`, `link`, …), because V flattens module prefixes.
 | `ftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file FTP downloads |
 | `sftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file SFTP downloads via the system client |
 | `transports` | `Registry`, `new`, `register`, `register_media`, `fetcher_for`, `Factory` | one registration point for URL schemes and manifests |
-| `torrent` | `Torrent`, `parse`, `parse_magnet`, `download_with_config`, `seed_with_limits`, `discover`, `new_dht` | bencode, HTTP/UDP trackers, DHT/PEX/LPD/magnets, web seeds, peer wire, SHA1 pieces, seeding |
+| `torrent` | `Torrent`, `parse`, `download_with_config`, `seed_with_limits`, `discover`, `handshake_utp`, `handshake_encrypted` | bencode, HTTP/UDP trackers, DHT/PEX/LPD/magnets, web seeds, TCP/uTP/obfuscated peer wire, SHA1 pieces, seeding |
+| `sandbox` | `Policy`, `default_policy`, `Job`, `gate`, `dispatch`, `Runner` | pure capability checks before untrusted swarm bytes are decoded |
+| `scheduler` | `Category`, `Candidate`, `admit`, `order_by_priority` | category/priority/time-window rules (caller applies them) |
+| `handoff` | `build`, `Handler`, `is_allowed` | restricted loopback POST /handoff for browser handoff |
 
 `transfer.Fetcher` is the seam for callers that want to own the transport:
 implement `head` and `fetch`, then call `transfer.download` with your

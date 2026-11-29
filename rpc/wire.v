@@ -2,6 +2,7 @@ module rpc
 
 import fluxdl.config
 import fluxdl.metalink
+import fluxdl.sandbox
 import fluxdl.session
 import fluxdl.torrent
 import fluxdl.transfer
@@ -523,8 +524,22 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			if m.no_torrent {
 				return 'null', -32000, 'torrent support is disabled'
 			}
-			raw := torrent_bytes(any_str(field_from(p, 0))) or {
+			mut raw := torrent_bytes(any_str(field_from(p, 0))) or {
 				return 'null', -32000, err.msg()
+			}
+			if m.sandbox_active() {
+				job := sandbox.Job{
+					kind:   sandbox.kind_metainfo
+					input:  raw
+					policy: m.sandbox_policy
+				}
+				if runner := m.sandbox_runner {
+					raw = sandbox.dispatch(runner, job) or {
+						return 'null', -32000, err.msg()
+					}
+				} else {
+					sandbox.gate(job) or { return 'null', -32000, err.msg() }
+				}
 			}
 			meta := torrent.parse(raw) or {
 				return 'null', -32000, err.msg()
