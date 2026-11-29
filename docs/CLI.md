@@ -53,6 +53,24 @@ Fetches one URL into one file, resuming from the bytes already on disk.
 | `-x <n>` | connections (byte ranges) | `4` |
 | `--min-segment <bytes>` | below this, use one connection | `0` |
 
+### Global flags
+
+`--conf <path>` and `--log <path>` may appear before any command (or be set
+with `FLUXDL_CONF` / `FLUXDL_LOG`). The config file is aria2-style
+`key=value` lines with `#`/`;` comments; it fills global RPC options and,
+for `download`, `split`/`max-connection-per-server`/`min-split-size`. The log
+file receives one line per daemon notice, never the RPC secret.
+
+```powershell
+./fluxdl.exe --conf D:/Downloads/fluxdl.conf --log D:/Downloads/fluxdl.log serve
+```
+
+A config file may set `input-file` to an aria2-format batch: each URI is
+queued at startup, with `force-sequential=true` giving one row per URI instead
+of one mirror set. `{a,b}`, `{1..5}` and `[1-5]` in a URI are expanded before
+the request reaches a transport. `netrc` and `cookie-file` paths are read once
+at startup; an explicit `http-user` still wins over `.netrc`.
+
 ```powershell
 ./fluxdl.exe download https://example.com/big.iso -x 8 -d D:/Downloads
 ```

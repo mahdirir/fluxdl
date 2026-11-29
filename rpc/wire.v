@@ -1,5 +1,6 @@
 module rpc
 
+import fluxdl.config
 import fluxdl.metalink
 import fluxdl.session
 import fluxdl.torrent
@@ -175,7 +176,30 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			if p.len > 1 {
 				opts = string_map(p[1])
 			}
-			gid := m.add(uris, opts) or {
+			// Parameterised URIs are expanded before they reach the queue:
+			// one bad brace must not become a request for a literal `{`.
+			mut expanded := []string{}
+			for u in uris {
+				for concrete in config.expand_uri(u) {
+					expanded << concrete
+				}
+			}
+			if opts['force-sequential'] == '' {
+				m.mu.lock()
+				opts['force-sequential'] = m.options['force-sequential']
+				m.mu.unlock()
+			}
+			if util.is_truthy(opts['force-sequential']) {
+				mut first_gid := ''
+				for u in expanded {
+					gid := m.add([u], opts) or { return '""', -32000, err.msg() }
+					if first_gid == '' {
+						first_gid = gid
+					}
+				}
+				return json2.encode(first_gid), 0, ''
+			}
+			gid := m.add(expanded, opts) or {
 				return '""', -32000, err.msg()
 			}
 			return json2.encode(gid), 0, ''

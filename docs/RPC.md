@@ -78,6 +78,15 @@ and the on-disk session format keep their established names.
 | `aria2.shutdown` / `aria2.forceShutdown` | — | `"OK"` |
 | `aria2.getNotices` | — | array of event strings (fluxdl extension) |
 
+`aria2.addUri` expands parameterised URIs before queuing them. With
+`force-sequential=true`, each concrete URI becomes its own row; otherwise they
+are mirrors of one row. `checksum` accepts either a bare digest or
+`md5=`/`sha1=`/`sha256=DIGEST`. `max-tries` is an alias of `max-retries`;
+`split`, `max-connection-per-server`, `min-split-size` and
+`dynamic-segmentation` decide how byte ranges are shared. A `netrc` path and a
+Mozilla `cookie-file` are read once at daemon startup, and `input-file` queues
+an aria2-format batch at startup too.
+
 ### System
 
 | Method | Arguments | Result |

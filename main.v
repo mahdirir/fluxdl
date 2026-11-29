@@ -8,6 +8,7 @@
 module main
 
 import os
+import fluxdl.config
 import fluxdl.link
 import fluxdl.metalink
 import fluxdl.plan
@@ -47,29 +48,69 @@ fn usage() {
   fluxdl serve [--addr 127.0.0.1:9009] [--secret token] [--session path] [--without-torrent]
       Run the loopback JSON-RPC server that Fluxget talks to. --without-torrent disables addTorrent/addMagnet for deployments without a swarm sandbox.
 
+  fluxdl --conf path --log path <command> ...
+      Global flags: read aria2-style key=value options from a file and append
+      daemon notices to a log. --input-file is an option inside the conf file.
+
   fluxdl --version
 ')
 }
 
+// global_flags strips --conf and --log before command dispatch. Both are
+// process-wide, so a command should never have to know where they appeared.
+fn global_flags(argv []string) ([]string, string, string) {
+	mut rest := []string{}
+	mut conf_path := os.getenv('FLUXDL_CONF')
+	mut log_path := os.getenv('FLUXDL_LOG')
+	mut i := 1
+	for i < argv.len {
+		a := argv[i]
+		if a == '--conf' && i + 1 < argv.len {
+			conf_path = argv[i + 1]
+			i += 2
+			continue
+		}
+		if a == '--log' && i + 1 < argv.len {
+			log_path = argv[i + 1]
+			i += 2
+			continue
+		}
+		rest << a
+		i++
+	}
+	return rest, conf_path, log_path
+}
+
+fn read_global_conf(path string) map[string]string {
+	if path == '' {
+		return map[string]string{}
+	}
+	raw := os.read_file(path) or {
+		eprintln('fluxdl: cannot read config ${path}: ${err.msg()}')
+		exit(1)
+	}
+	return config.parse_conf(raw)
+}
+
 fn main() {
-	args := os.args
-	if args.len < 2 {
+	args, conf_path, log_path := global_flags(os.args)
+	if args.len < 1 {
 		usage()
 		exit(1)
 	}
-	if args[1] == '--version' || args[1] == '-V' {
+	if args[0] == '--version' || args[0] == '-V' {
 		println(rpc.version)
 		return
 	}
-	match args[1] {
-		'plan' { cmd_plan(args[2..]) }
-		'session' { cmd_session(args[2..]) }
-		'suggest' { cmd_suggest(args[2..]) }
-		'download' { cmd_download(args[2..]) }
-		'metalink' { cmd_metalink(args[2..]) }
-		'torrent' { cmd_torrent(args[2..]) }
-		'seed' { cmd_seed(args[2..]) }
-		'serve' { cmd_serve(args[2..]) }
+	match args[0] {
+		'plan' { cmd_plan(args[1..]) }
+		'session' { cmd_session(args[1..]) }
+		'suggest' { cmd_suggest(args[1..]) }
+		'download' { cmd_download(args[1..], conf_path) }
+		'metalink' { cmd_metalink(args[1..]) }
+		'torrent' { cmd_torrent(args[1..]) }
+		'seed' { cmd_seed(args[1..]) }
+		'serve' { cmd_serve(args[1..], conf_path, log_path) }
 		else {
 			usage()
 			exit(1)
@@ -138,7 +179,8 @@ fn cmd_suggest(args []string) {
 
 // cmd_download is the engine without the daemon: one URL, one file, N ranges.
 // It is the same path `fluxdl serve` takes, minus the JSON-RPC envelope.
-fn cmd_download(args []string) {
+fn cmd_download(args []string, conf_path string) {
+	conf := read_global_conf(conf_path)
 	mut url := ''
 	mut dir := os.getenv('FLUXDL_DIR')
 	if dir == '' {
@@ -186,6 +228,15 @@ fn cmd_download(args []string) {
 	if url == '' {
 		eprintln('download needs a url')
 		exit(1)
+	}
+	if conf['split'] != '' {
+		connections = util.int_or(conf['split'], connections)
+	}
+	if conf['max-connection-per-server'] != '' {
+		connections = util.int_or(conf['max-connection-per-server'], connections)
+	}
+	if conf['min-split-size'] != '' {
+		min_segment = util.i64_or(conf['min-split-size'], min_segment)
 	}
 
 	l := link.parse(url) or {
@@ -309,7 +360,7 @@ fn cmd_metalink(args []string) {
 	}
 }
 
-fn cmd_serve(args []string) {
+fn cmd_serve(args []string, conf_path string, log_path string) {
 	mut addr := '127.0.0.1:9009'
 	mut secret := os.getenv('FLUXDL_SECRET')
 	mut session_path := os.getenv('FLUXDL_SESSION')
@@ -352,5 +403,5 @@ fn cmd_serve(args []string) {
 		i++
 	}
 	println('fluxdl ${rpc.version} listening on ${addr} (JSON-RPC POST /jsonrpc)')
-	rpc.serve(addr, secret, session_path, no_torrent)
+	rpc.serve_with_options(addr, secret, session_path, no_torrent, read_global_conf(conf_path), log_path)
 }

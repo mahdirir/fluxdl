@@ -6,6 +6,7 @@
 // four wire quirks recorded in docs/compat/fluxget.md before that test runs.
 module rpc
 
+import fluxdl.config
 import fluxdl.transfer
 import fluxdl.transports
 import os
@@ -92,6 +93,12 @@ pub mut:
 	// untrusted swarm data in the desktop's process. The CLI ships a
 	// --without-torrent flag for it; the default stays enabled.
 	no_torrent bool
+	// netrc is parsed once at startup; every worker shares the snapshot.
+	netrc map[string]config.Auth
+	// log_path and cookie_path come from --log/--conf. Both are user-owned
+	// paths; notices never contain the RPC secret.
+	log_path    string
+	cookie_path string
 	// Global results are cached the same way as rows: a version bump on any
 	// queue or settings mutation is the only thing that invalidates them.
 	queue_version   int
@@ -128,7 +135,12 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['disk-cache'] = '0'
 	opts['continue'] = 'true'
 	opts['max-retries'] = '0'
+	opts['max-tries'] = '0'
 	opts['retry-delay'] = '1000'
+	opts['netrc'] = ''
+	opts['cookie-file'] = ''
+	opts['input-file'] = ''
+	opts['force-sequential'] = 'false'
 	opts['max-concurrent-downloads'] = '5'
 	opts['timeout'] = '60'
 	opts['connect-timeout'] = '60'
@@ -162,6 +174,7 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		downloads:    map[string]Download{}
 		order:        []
 		options:      opts
+		netrc:        map[string]config.Auth{}
 		session_path: session_path
 		secret:       secret
 		fetcher:      fetcher

@@ -41,7 +41,7 @@ fn main() {
 ```
 
 The public modules are `plan`, `link`, `session`, `transfer`, `rpc`, `util`,
-`checksum`, `metalink`, `ftp`, `sftp`, `transports` and `torrent`. See
+`config`, `checksum`, `metalink`, `ftp`, `sftp`, `transports` and `torrent`. See
 [docs/PACKAGE.md](docs/PACKAGE.md) for the API surface and publishing notes.
 
 ## Why a new engine
@@ -76,7 +76,8 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **Metalink and checksums** | Metalink 4 files and URLs, plus `md5`/`sha1`/`sha256` verification of a completed download. |
 | **SFTP** | `sftp://` URLs use an argv-based `sftp` client through a batch file; no shell quoting. |
 | **BitTorrent discovery and seeding** | DHT fallback, PEX and magnet metadata exchange; opt-in seeding over inbound TCP. |
-| **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. |
+| **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. |
+| **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
 
 Fluxget compatibility is deliberate and documented: `getUris` reports one row
@@ -155,7 +156,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 122 tests across fourteen test files
+v test .                  # 136 tests across fifteen test files
 v fmt -w .                # v fmt is law
 ```
 

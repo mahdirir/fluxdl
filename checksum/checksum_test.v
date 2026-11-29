@@ -20,6 +20,23 @@ fn test_verify_file_accepts_a_match_and_rejects_a_mismatch() {
 	} == false, 'mismatching sha256'
 }
 
+fn test_a_typed_checksum_option_parses_the_algorithm() {
+	spec := parse_spec('SHA256=BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') or {
+		assert false, err.msg()
+		return
+	}
+	assert spec.algo == 'sha256', spec.algo
+	assert spec.digest == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', spec.digest
+}
+
+fn test_a_short_typed_digest_is_rejected() {
+	parse_spec('sha256=abc') or {
+		assert err.msg().contains('64 hex chars'), err.msg()
+		return
+	}
+	assert false, 'a truncated typed digest must fail before hashing'
+}
+
 fn test_unsupported_algorithm_is_rejected() {
 	hash_bytes('x'.bytes(), 'sha512') or {
 		assert err.msg().contains('unsupported'), err.msg()

@@ -372,4 +372,25 @@ fn test_connection_options_are_exposed_on_the_wire() {
 	assert any_str(field(obj, 'split')) == '4', any_str(field(obj, 'split'))
 	assert any_str(field(obj, 'dynamic-segmentation')) == 'false', any_str(field(obj, 'dynamic-segmentation'))
 	assert any_str(field(obj, 'stream-piece-selector')) == 'default', any_str(field(obj, 'stream-piece-selector'))
+	assert any_str(field(obj, 'max-tries')) == '0', any_str(field(obj, 'max-tries'))
+}
+
+fn test_force_sequential_expands_one_uri_into_separate_rows() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f[1-2].bin"],{"force-sequential":"true"}]}')
+	assert any_str(result_of(raw)).len == 16, raw
+	assert m.downloads.len == 2, 'two concrete URIs, two rows: ${m.downloads.len}'
+}
+
+fn test_input_file_queues_expanded_uris_with_their_options() {
+	mut m := new_test_manager('')
+	path := os.join_path(os.temp_dir(), 'fluxdl-rpc-test', 'input.txt')
+	os.write_file(path, 'https://a/f{1..2}.bin out=one.bin\n') or { panic(err.msg()) }
+	m.options['input-file'] = path
+	assert m.load_input_file() == 1, 'one input line becomes one mirror set'
+	assert m.downloads.len == 1, '${m.downloads.len}'
+	for _, d in m.downloads {
+		assert d.uris.len == 2, 'the brace range expanded into mirrors: ${d.uris.len}'
+		assert d.options['out'] == 'one.bin', d.options['out']
+	}
 }

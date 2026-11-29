@@ -1,6 +1,6 @@
 # V module API
 
-fluxdl is a V package with twelve public modules. Install it with
+fluxdl is a V package with thirteen public modules. Install it with
 `v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
@@ -16,7 +16,7 @@ short prefix `fluxdl.*`. See [PACKAGE.md](PACKAGE.md) for installation details.
 - Fallible functions return `!T`. The error strings below are quoted exactly as
   the code produces them, with the `module: ` prefix intact, so a caller can
   match on them.
-- Pure modules (`plan`, `link`, `session`, `util`, `checksum`, `metalink`) never
+- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`) never
   touch the network. Anything that does is behind `transfer`, `ftp`, `sftp`,
   `torrent` or `rpc`, and `v test` never opens a socket.
 - An empty plan, an empty queue and an empty peer list are normal values, not
@@ -37,6 +37,9 @@ Pure functions, no sockets.
 | `resume_plan(length, connections, min_segment, done i64) []Segment` | same, minus a completed prefix; overshoot returns an empty plan |
 | `s.range_header() string` | `bytes=first-last` |
 | `s.len() i64`, `s.covers(pos i64) bool`, `total_len(segs []Segment) i64` | range helpers |
+| `connection_count(length i64, split, max_per_server int, min_segment i64) int` | resolves the three connection options into one bounded count |
+| `pieces(length, done i64, connections int, min_segment i64, per_connection int) []Segment` | non-overlapping fine-grained ranges for adaptive scheduling |
+| `rebalance(segs []Segment, finished []bool, max_connections int, min_segment i64) []Segment` | splits the largest queued range when more slots are free than ranges |
 
 ```v
 for seg in plan.plan(1048576, 4, 0) {
@@ -62,6 +65,26 @@ plan — an overshoot is a stale control file, not a panic.
 
 `Segment.len()` returns 0 when `last` is before `first`, so a bug is visible
 where it happens. `covers` is inclusive at both ends, like the header.
+
+## config — pure text formats
+
+```v
+import mahdirir.fluxdl.config
+```
+
+| Function | What it does |
+|---|---|
+| `parse_conf(raw string) map[string]string` | aria2-style `key=value` lines; `#`/`;` comments and `=` inside values are handled |
+| `parse_input(raw string) []Entry` | input-file lines into `Entry{uri, options}`; a bad line costs one entry |
+| `expand_uri(raw string) []string` | `{a,b}`, `{1..5}` and `[1-5]` expansion, capped at 1024 results |
+| `parse_netrc(raw string) map[string]Auth` | `machine`/`default` login/password pairs |
+| `netrc_for(creds, host) ?Auth` | exact host, else the `default` entry |
+| `parse_mozilla_cookies(raw string) []Cookie` / `encode_mozilla_cookies([]Cookie) string` | Netscape cookie file round trip, including `#HttpOnly_` |
+| `throttle_ns(bytes, limit i64) i64` | nanoseconds a writer should wait at `limit` bytes/sec; `0` when unlimited |
+
+None of these functions opens a file or a socket. `rpc` reads the paths and
+passes in the bytes; `transfer.HttpFetcher` exposes `load_cookies(path) !int`
+and `save_cookies(path) !int` around the same parser.
 
 ## link — addresses and filenames
 

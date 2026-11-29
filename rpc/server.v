@@ -68,8 +68,17 @@ fn url_token(url string) string {
 // process. Explicit CLI torrent commands are unaffected: typing the command is
 // the opt-in.
 pub fn serve(addr string, secret string, session_path string, no_torrent bool) {
+	serve_with_options(addr, secret, session_path, no_torrent, map[string]string{}, '')
+}
+
+// serve_with_options is serve with a parsed --conf file and a --log path.
+// Keeping one entry point means the CLI and any future embedder get the same
+// startup order: options, credentials, session, input file, then readiness.
+pub fn serve_with_options(addr string, secret string, session_path string, no_torrent bool, overrides map[string]string, log_path string) {
 	mut manager := new_manager(secret, session_path)
 	manager.no_torrent = no_torrent
+	manager.apply_overrides(overrides, log_path)
+	manager.load_startup_files()
 	manager.restore_session()
 	manager.ready = true
 	go manager.supervise()

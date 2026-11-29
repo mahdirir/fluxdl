@@ -166,7 +166,13 @@ fn (mut m Manager) run(gid string) {
 		})
 		retry_opt = d.options['max-retries']
 		if retry_opt == '' {
+			retry_opt = d.options['max-tries']
+		}
+		if retry_opt == '' {
 			retry_opt = m.options['max-retries']
+		}
+		if retry_opt == '' {
+			retry_opt = m.options['max-tries']
 		}
 		delay_opt = d.options['retry-delay']
 		if delay_opt == '' {
@@ -428,6 +434,7 @@ fn (m &Manager) http_conf_locked(per map[string]string) transfer.FetcherConf {
 			60))
 		speed_limit: util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
 			0))
+		netrc:       m.netrc.clone()
 	}
 }
 

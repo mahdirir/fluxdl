@@ -6,6 +6,7 @@
 // multi-connection download needs N independent cursors into one file.
 module transfer
 
+import fluxdl.config
 import fluxdl.plan
 import fluxdl.util
 import encoding.base64
@@ -44,6 +45,9 @@ pub mut:
 	no_proxy    string
 	timeout_sec int
 	speed_limit i64
+	// netrc is parsed once at startup by the caller, so no request reads a
+	// credential file. An explicit http-user always wins over netrc.
+	netrc map[string]config.Auth
 }
 
 // set_conf replaces the fetcher's fidelity knobs.
@@ -125,8 +129,16 @@ fn apply_conf_headers(mut h http.Header, conf FetcherConf, url string) {
 	if conf.referer != '' {
 		h.set(.referer, conf.referer)
 	}
-	if conf.http_user != '' {
-		h.set(.authorization, 'Basic ' + base64.encode_str('${conf.http_user}:${conf.http_passwd}'))
+	mut user := conf.http_user
+	mut passwd := conf.http_passwd
+	if user == '' && conf.netrc.len > 0 {
+		if auth := config.netrc_for(conf.netrc, host_of(url)) {
+			user = auth.login
+			passwd = auth.password
+		}
+	}
+	if user != '' {
+		h.set(.authorization, 'Basic ' + base64.encode_str('${user}:${passwd}'))
 	}
 	for raw in conf.headers {
 		colon := raw.index(':') or { continue }
@@ -196,6 +208,49 @@ fn (f HttpFetcher) cookie_snapshot() map[string]string {
 		f.state.mu.unlock()
 	}
 	return f.state.cookies.clone()
+}
+
+// load_cookies merges a Mozilla cookie file into the jar. The jar is keyed by
+// name only, so domain/path/expiry are parsed for round-tripping but are not
+// enforced here; that limitation is documented rather than hidden.
+pub fn (mut f HttpFetcher) load_cookies(path string) !int {
+	raw := os.read_file(path) or { return error('transfer: cannot read cookie file ${path}') }
+	mut loaded := 0
+	f.state.mu.lock()
+	for c in config.parse_mozilla_cookies(raw) {
+		if c.name != '' {
+			f.state.cookies[c.name] = c.value
+			loaded++
+		}
+	}
+	f.state.mu.unlock()
+	return loaded
+}
+
+// save_cookies writes the jar in Mozilla format. Names are sorted so the same
+// jar always produces the same file, which makes a round trip testable.
+pub fn (f HttpFetcher) save_cookies(path string) !int {
+	jar := f.cookie_snapshot()
+	mut names := []string{}
+	for name in jar.keys() {
+		names << name
+	}
+	names.sort()
+	mut cookies := []config.Cookie{}
+	for name in names {
+		cookies << config.Cookie{
+			domain: '.fluxdl.local'
+			path:   '/'
+			name:   name
+			value:  jar[name]
+		}
+	}
+	tmp := path + '.tmp'
+	os.write_file(tmp, config.encode_mozilla_cookies(cookies)) or {
+		return error('transfer: cannot write cookie file ${tmp}: ${err.msg()}')
+	}
+	os.mv(tmp, path) or { return error('transfer: cannot rename cookie file: ${err.msg()}') }
+	return cookies.len
 }
 
 fn origin_of(url string) !string {

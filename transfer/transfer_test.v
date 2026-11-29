@@ -1,6 +1,8 @@
 module transfer
 
+import fluxdl.config
 import fluxdl.plan
+import net.http
 import os
 import time
 
@@ -166,6 +168,31 @@ pub fn (f SplitFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	file.write(buf)!
 	file.close()
 	return seg.len()
+}
+
+fn test_a_cookie_file_round_trips_into_the_shared_jar() {
+	p := scratch('cookies.txt')
+	mut first := new_http_fetcher()
+	first.state.cookies['sid'] = 'abc'
+	assert first.save_cookies(p) or { 0 } == 1, 'one cookie written'
+	mut second := new_http_fetcher()
+	assert second.load_cookies(p) or { 0 } == 1, 'one cookie loaded'
+	assert second.cookie_snapshot()['sid'] == 'abc', second.cookie_snapshot()['sid']
+}
+
+fn test_netrc_supplies_auth_only_when_no_user_is_configured() {
+	mut creds := map[string]config.Auth{}
+	creds['example.test'] = config.Auth{ login: 'bob', password: 'secret' }
+	mut h := http.Header{}
+	apply_conf_headers(mut h, FetcherConf{ netrc: creds }, 'https://example.test/f.bin')
+	assert h.get_custom('Authorization') or { '' }.starts_with('Basic '), 'netrc login should become a Basic header'
+	mut explicit := http.Header{}
+	apply_conf_headers(mut explicit, FetcherConf{
+		http_user:   'alice'
+		http_passwd: 'typed'
+		netrc:       creds
+	}, 'https://example.test/f.bin')
+	assert explicit.get_custom('Authorization') or { '' } != h.get_custom('Authorization') or { '' }, 'an explicit user must win'
 }
 
 fn test_a_finished_connection_takes_over_the_largest_running_range() {

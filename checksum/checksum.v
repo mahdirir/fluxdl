@@ -91,23 +91,51 @@ pub fn hash_file(path string, algo string) !string {
 	}
 }
 
-// verify_file picks the algorithm from the expected digest length and compares.
-pub fn verify_file(path string, expected string) !bool {
-	want := expected.trim_space().to_lower()
-	algo := match want.len {
-		32 {
-			'md5'
-		}
-		40 {
-			'sha1'
-		}
-		64 {
-			'sha256'
-		}
-		else {
-			return error('checksum: expected digest must be 32, 40 or 64 hex chars')
+// Spec is one `checksum` option: either `TYPE=DIGEST` or a bare digest whose
+// length identifies the algorithm.
+pub struct Spec {
+pub:
+	algo   string
+	digest string
+}
+
+// parse_spec is pure so the wire form can be tested without a file.
+pub fn parse_spec(expected string) !Spec {
+	s := expected.trim_space().to_lower()
+	mut algo := ''
+	mut want := s
+	at := s.index('=') or { -1 }
+	if at > 0 {
+		algo = s[..at]
+		want = s[at + 1..]
+	} else {
+		algo = match s.len {
+			32 { 'md5' }
+			40 { 'sha1' }
+			64 { 'sha256' }
+			else { '' }
 		}
 	}
-	got := hash_file(path, algo)!
-	return got == want
+	if algo != 'md5' && algo != 'sha1' && algo != 'sha256' {
+		return error('checksum: expected digest must be md5=, sha1= or sha256=')
+	}
+	needed := if algo == 'md5' {
+		32
+	} else if algo == 'sha1' {
+		40
+	} else {
+		64
+	}
+	if want.len != needed {
+		return error('checksum: ${algo} digest must be ${needed} hex chars')
+	}
+	return Spec{ algo: algo, digest: want }
+}
+
+// verify_file picks the algorithm from `TYPE=DIGEST` (or the digest length)
+// and compares. A malformed spec fails the download instead of being a warning.
+pub fn verify_file(path string, expected string) !bool {
+	spec := parse_spec(expected) or { return error(err.msg()) }
+	got := hash_file(path, spec.algo)!
+	return got == spec.digest
 }
