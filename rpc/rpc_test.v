@@ -374,6 +374,9 @@ fn test_connection_options_are_exposed_on_the_wire() {
 	assert any_str(field(obj, 'dynamic-segmentation')) == 'false', any_str(field(obj, 'dynamic-segmentation'))
 	assert any_str(field(obj, 'stream-piece-selector')) == 'default', any_str(field(obj, 'stream-piece-selector'))
 	assert any_str(field(obj, 'max-tries')) == '0', any_str(field(obj, 'max-tries'))
+	assert any_str(field(obj, 'certificate')) == '', 'mutual TLS options are on the wire'
+	assert any_str(field(obj, 'private-key')) == '', any_str(field(obj, 'private-key'))
+	assert any_str(field(obj, 'ca-certificate')) == '', any_str(field(obj, 'ca-certificate'))
 }
 
 fn test_force_sequential_expands_one_uri_into_separate_rows() {

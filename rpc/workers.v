@@ -113,7 +113,8 @@ fn (m &Manager) torrent_config_locked(per map[string]string) torrent.ClientConfi
 		exclude_trackers:    split_csv(pick('bt-exclude-tracker'))
 		max_peers:           util.int_or(pick('bt-max-peers'), 30)
 		request_speed_limit: util.i64_or(pick('bt-request-peer-speed-limit'), 0)
-		selected:            parse_indices(pick('select-file'))
+		selected_files:      parse_indices(pick('select-file'))
+		prioritize_piece:    pick('bt-prioritize-piece')
 		priorities:          map[int]int{}
 		save_metadata:       pick('bt-save-metadata')
 		load_metadata:       pick('bt-load-saved-metadata')
@@ -529,19 +530,22 @@ fn (m &Manager) http_conf_locked(per map[string]string) transfer.FetcherConf {
 		return m.options[key]
 	}
 	return transfer.FetcherConf{
-		user_agent:  pick('user-agent')
-		referer:     pick('referer')
-		headers:     pick('header').split('\n')
-		http_user:   pick('http-user')
-		http_passwd: pick('http-passwd')
-		proxy:       pick_proxy(pick('all-proxy'), pick('http-proxy'), pick('https-proxy'))
-		no_proxy:    pick('no-proxy')
-		timeout_sec: util.int_or(pick('timeout'), util.int_or(pick('connect-timeout'),
+		user_agent:     pick('user-agent')
+		referer:        pick('referer')
+		headers:        pick('header').split('\n')
+		http_user:      pick('http-user')
+		http_passwd:    pick('http-passwd')
+		proxy:          pick_proxy(pick('all-proxy'), pick('http-proxy'), pick('https-proxy'))
+		no_proxy:       pick('no-proxy')
+		timeout_sec:    util.int_or(pick('timeout'), util.int_or(pick('connect-timeout'),
 			60))
-		speed_limit: util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
+		speed_limit:    util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
 			0))
-		disk_cache:  util.int_or(pick('disk-cache'), 0)
-		netrc:       m.netrc.clone()
+		disk_cache:     util.int_or(pick('disk-cache'), 0)
+		certificate:    pick('certificate')
+		private_key:    pick('private-key')
+		ca_certificate: pick('ca-certificate')
+		netrc:          m.netrc.clone()
 	}
 }
 

@@ -11,7 +11,7 @@ Fluxget already uses. No C shims, no second HTTP stack, no legacy code to carry.
 
 **[Project site and documentation](https://mahdirir.github.io/fluxdl/)** ·
 [Guides](docs/GUIDES.md) · [V module API](docs/API.md) ·
-[Quick start](docs/CLI.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Quick start](docs/CLI.md) · [Architecture](docs/ARCHITECTURE.md) · [Extension shapes](docs/EXTENSIONS.md) ·
 [RPC reference](docs/RPC.md) · [vpm package](docs/PACKAGE.md) ·
 [Roadmap](ROADMAP.md)
 
@@ -77,7 +77,7 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **Metalink and checksums** | Metalink 3/4 files, URLs, preferences and chunk hashes, plus `md5`/`sha1`/`sha256` verification of a completed download. |
 | **SFTP** | `sftp://` URLs use an argv-based `sftp` client through a batch file; no shell quoting. |
 | **BitTorrent discovery and seeding** | DHT fallback with saved nodes, PEX, LPD, UDP and multiple HTTP trackers, web seeds, magnet metadata exchange; opt-in seeding with ratio/time limits. |
-| **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. |
+| **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. HTTP/SOCKS5 proxies and mutual TLS (`certificate`, `private-key`, `ca-certificate`) are supported. |
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **HLS and DASH** | `.m3u8`/`.mpd` URLs fetch playlists and append TS or MP4 segments in order, with variant selection, bounded segments and `.srt` export. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
@@ -158,7 +158,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 167 tests across nineteen test files
+v test .                  # 171 tests across nineteen test files
 v fmt -w .                # v fmt is law
 ```
 

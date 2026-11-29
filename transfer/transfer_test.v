@@ -201,6 +201,17 @@ fn test_a_bad_chunk_hash_fails_the_download() {
 	assert false, 'a corrupt chunk must fail the download'
 }
 
+fn test_socks5_and_tls_paths_survive_the_fetcher_conf() {
+	conf := FetcherConf{
+		proxy:          'socks5://127.0.0.1:1080'
+		certificate:    'client.pem'
+		private_key:    'client.key'
+		ca_certificate: 'ca.pem'
+	}
+	assert conf.proxy_url_for('https://example.test/f') == 'socks5://127.0.0.1:1080', 'V 0.5.2 net.http accepts socks5:// here'
+	assert conf.certificate == 'client.pem' && conf.private_key == 'client.key' && conf.ca_certificate == 'ca.pem', '${conf}'
+}
+
 fn test_a_cookie_file_round_trips_into_the_shared_jar() {
 	p := scratch('cookies.txt')
 	mut first := new_http_fetcher()

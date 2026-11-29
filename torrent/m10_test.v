@@ -94,6 +94,44 @@ fn test_piece_priority_wins_and_rarest_is_the_tie_break() {
 	assert subset == [2], 'selective download fetches only chosen pieces: ${subset}'
 }
 
+fn multi_file_torrent() []u8 {
+	return ('d8:announce9:tracker-x4:infod5:filesld6:lengthi4e4:pathl5:a.binee' +
+		'd6:lengthi2e4:pathl5:b.bineee' +
+		'4:name3:foo12:piece lengthi4e6:pieces40:' +
+		'0123456789012345678901234567890123456789' + 'ee').bytes()
+}
+
+fn test_multi_file_piece_targets_map_to_the_right_file_and_offset() {
+	t := parse(multi_file_torrent()) or {
+		assert false, err.msg()
+		return
+	}
+	assert t.files.len == 2 && t.length == 6, '${t.files.len} files, ${t.length} bytes'
+	first := piece_targets(&t, 0)
+	assert first.len == 1 && first[0].file_index == 0 && first[0].length == 4, '${first}'
+	second := piece_targets(&t, 1)
+	assert second.len == 1, 'the second piece is entirely in the second file: ${second}'
+	assert second[0].file_index == 1 && second[0].offset == 0 && second[0].length == 2, '${second[0]}'
+}
+
+fn test_select_file_maps_to_overlapping_pieces() {
+	t := parse(multi_file_torrent()) or {
+		assert false, err.msg()
+		return
+	}
+	chosen := pieces_for_files(&t, [2])
+	assert chosen == [1], 'file 2 starts at byte 4, inside piece 1: ${chosen}'
+	all := pieces_for_files(&t, [1, 2])
+	assert all == [0, 1], 'both files select both pieces: ${all}'
+}
+
+fn test_aria2_priority_expression_sets_head_and_tail() {
+	priorities := parse_piece_priorities('head=1,tail=1,2-3', 5)
+	assert priorities[0] == 2 && priorities[4] == 2, 'head and tail are strongest: ${priorities}'
+	assert priorities[1] == 1 && priorities[2] == 1, 'an explicit range is next: ${priorities}'
+	assert 3 !in priorities, 'piece four was not named: ${priorities}'
+}
+
 fn test_seed_limits_are_satisfied_by_either_ratio_or_time() {
 	assert should_stop(100, 100, 0, 0), 'ratio reached'
 	assert should_stop(0, 100, 10 * 1000 * 1000 * 1000, 10), 'time reached'

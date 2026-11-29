@@ -48,6 +48,12 @@ pub mut:
 	// disk_cache buffers small response chunks before writing them. It is a
 	// byte count; 0 writes each chunk straight to the file.
 	disk_cache int
+	// Mutual TLS and a caller-supplied trust store. Paths are passed straight
+	// to net.http's FetchConfig; empty means the platform trust store and no
+	// client certificate.
+	certificate    string
+	private_key    string
+	ca_certificate string
 	// netrc is parsed once at startup by the caller, so no request reads a
 	// credential file. An explicit http-user always wins over netrc.
 	netrc map[string]config.Auth
@@ -371,6 +377,9 @@ pub fn (f HttpFetcher) head(url string) !Meta {
 		user_agent:           conf.effective_user_agent()
 		read_timeout:         conf.read_timeout_ns()
 		proxy:                proxy
+		cert:                 conf.certificate
+		cert_key:             conf.private_key
+		verify:               conf.ca_certificate
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)
@@ -444,6 +453,9 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 		user_agent:         conf.effective_user_agent()
 		read_timeout:       conf.read_timeout_ns()
 		proxy:              proxy
+		cert:               conf.certificate
+		cert_key:           conf.private_key
+		verify:             conf.ca_certificate
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)

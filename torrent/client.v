@@ -16,6 +16,15 @@ struct PieceScore {
 
 // ClientConfig carries the M10 swarm options. A zero value keeps the original
 // behaviour: metainfo trackers, 30 peer slots, rarest-first, every file.
+pub struct PieceTarget {
+pub:
+	file_index   int
+	path         string
+	offset       i64
+	piece_offset int
+	length       i64
+}
+
 pub struct ClientConfig {
 pub:
 	trackers            []string
@@ -23,6 +32,9 @@ pub:
 	max_peers           int
 	request_speed_limit i64
 	selected            []int
+	selected_files      []int
+	index_out           map[int]string
+	prioritize_piece    string
 	priorities          map[int]int
 	save_metadata       string
 	load_metadata       string
@@ -60,6 +72,125 @@ pub fn piece_order(count int, availability map[int]int, priorities map[int]int, 
 	mut out := []int{}
 	for item in scored {
 		out << item.index
+	}
+	return out
+}
+
+fn safe_relative(raw string) string {
+	mut parts := []string{}
+	for part in raw.split('/') {
+		for piece in part.split('\\') {
+			if piece == '' || piece == '.' || piece == '..' {
+				continue
+			}
+			parts << link.safe_name(piece)
+		}
+	}
+	return if parts.len > 0 { parts.join('/') } else { 'unnamed' }
+}
+
+fn file_start(t &Torrent, index int) i64 {
+	mut at := i64(0)
+	for i := 0; i < index && i < t.files.len; i++ {
+		at += t.files[i].length
+	}
+	return at
+}
+
+// pieces_for_files converts aria2's 1-based select-file indices into the
+// pieces that overlap those files. A piece spanning two files belongs to both,
+// so selecting either file still fetches the whole shared piece.
+pub fn pieces_for_files(t &Torrent, file_indices []int) []int {
+	mut out := []int{}
+	for one_based in file_indices {
+		index := one_based - 1
+		if index < 0 || index >= t.files.len || t.piece_length <= 0 {
+			continue
+		}
+		start := file_start(t, index)
+		end := start + t.files[index].length
+		for piece := 0; piece < t.pieces.len; piece++ {
+			pstart := i64(piece) * i64(t.piece_length)
+			pend := pstart + i64(t.piece_length)
+			if pstart < end && pend > start && piece !in out {
+				out << piece
+			}
+		}
+	}
+	return out
+}
+
+// piece_targets maps one piece to the file slices it covers. Offsets are
+// relative to each file, and piece_offset is where that slice starts in the
+// downloaded piece buffer; no file handle is opened here.
+pub fn piece_targets(t &Torrent, index int) []PieceTarget {
+	mut out := []PieceTarget{}
+	if index < 0 || index >= t.pieces.len || t.piece_length <= 0 {
+		return out
+	}
+	pstart := i64(index) * i64(t.piece_length)
+	remaining := t.length - pstart
+	plen := if remaining < i64(t.piece_length) { int(remaining) } else { t.piece_length }
+	if plen <= 0 {
+		return out
+	}
+	mut at := i64(0)
+	for i, file in t.files {
+		fend := at + file.length
+		first := if pstart > at { pstart } else { at }
+		last := if pstart + i64(plen) < fend { pstart + i64(plen) } else { fend }
+		if first < last {
+			out << PieceTarget{
+				file_index:   i
+				path:         file.path
+				offset:       first - at
+				piece_offset: int(first - pstart)
+				length:       last - first
+			}
+		}
+		at = fend
+	}
+	return out
+}
+
+// parse_piece_priorities understands aria2's bt-prioritize-piece expression:
+// `head=N`, `tail=N`, `N-M` and single 1-based indices. Larger numbers win;
+// the availability sort stays the tie-break.
+pub fn parse_piece_priorities(raw string, count int) map[int]int {
+	mut out := map[int]int{}
+	for token in raw.split(',') {
+		t := token.trim_space()
+		if t == '' {
+			continue
+		}
+		if t.starts_with('head=') {
+			n := t[5..].int()
+			for i := 0; i < n && i < count; i++ {
+				out[i] = 2
+			}
+		} else if t.starts_with('tail=') {
+			n := t[5..].int()
+			for i := 0; i < n && count - 1 - i >= 0; i++ {
+				out[count - 1 - i] = 2
+			}
+		} else if t.contains('-') {
+			parts := t.split('-')
+			if parts.len != 2 {
+				continue
+			}
+			first := parts[0].int()
+			last := parts[1].int()
+			for i := first; i <= last && i <= count; i++ {
+				if i > 0 {
+					out[i - 1] = 1
+				}
+			}
+		} else {
+			n := t.int()
+			if n > 0 && n <= count {
+				out[n - 1] = 1
+			}
+		}
 	}
 	return out
 }
@@ -128,12 +259,47 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 	if meta.length <= 0 || meta.length > max_torrent_size {
 		return error('torrent: length ${meta.length} out of range')
 	}
+	multi := meta.files.len > 1
 	path := os.join_path(dir, link.safe_name(meta.name))
-	if !os.exists(path) {
-		os.create(path)!
+	if multi {
+		os.mkdir_all(path) or { return error('torrent: cannot create output folder') }
+		mut at := i64(0)
+		for file in meta.files {
+			rel := safe_relative(file.path)
+			parts := rel.split('/')
+			mut parent := path
+			for part in parts[..parts.len - 1] {
+				parent = os.join_path(parent, part)
+				os.mkdir_all(parent)!
+			}
+			target := os.join_path(parent, parts[parts.len - 1])
+			if !os.exists(target) {
+				os.create(target)!
+			}
+			if os.file_size(target) != file.length {
+				os.truncate(target, u64(file.length))!
+			}
+			at += file.length
+		}
+		if at != meta.length {
+			return error('torrent: file lengths do not add up')
+		}
+	} else {
+		if !os.exists(path) {
+			os.create(path)!
+		}
+		if os.file_size(path) != meta.length {
+			os.truncate(path, u64(meta.length))!
+		}
 	}
-	if os.file_size(path) != meta.length {
-		os.truncate(path, u64(meta.length))!
+
+	mut selected := conf.selected.clone()
+	if conf.selected_files.len > 0 {
+		selected = pieces_for_files(meta, conf.selected_files)
+	}
+	mut priorities := conf.priorities.clone()
+	if conf.prioritize_piece != '' {
+		priorities = parse_piece_priorities(conf.prioritize_piece, meta.pieces.len)
 	}
 
 	mut peers := []Peer{}
@@ -214,37 +380,79 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 	}
 	// Sort once by availability and priority: O(n log n) instead of a selection
 	// sort over every piece pair, which matters on a large swarm.
-	order := piece_order(meta.pieces.len, availability, conf.priorities, conf.selected)
+	order := piece_order(meta.pieces.len, availability, priorities, selected)
 
-	mut file := os.open_file(path, 'r+b')!
 	defer {
-		file.close()
 		for conn in conns {
 			conn.close()
 		}
 	}
 	for index in order {
-		mut saved := false
+		mut data := []u8{}
 		for conn in conns {
 			if !conn.has_piece(index) {
 				continue
 			}
-			data := conn.piece(meta, index) or { continue }
-			file.seek(i64(index) * i64(meta.piece_length), .start)!
-			file.write(data)!
-			saved = true
+			data = conn.piece(meta, index) or { continue }
 			break
 		}
-		if !saved {
+		if data.len == 0 {
 			for seed in meta.web_seeds {
-				fetch_web_seed(seed, meta, index, path) or { continue }
-				saved = true
-				break
+				scratch_path := os.join_path(os.temp_dir(), 'fluxdl-webseed-${os.getpid()}.bin')
+				if !os.exists(scratch_path) {
+					os.create(scratch_path)!
+				}
+				if os.file_size(scratch_path) < meta.length {
+					os.truncate(scratch_path, u64(meta.length))!
+				}
+				if fetch_web_seed(seed, meta, index, scratch_path) or { continue } > 0 {
+					data = read_piece(scratch_path, index * meta.piece_length, meta.piece_length) or { continue }
+					os.rm(scratch_path) or {}
+					break
+				}
 			}
 		}
-		if !saved {
+		if data.len == 0 {
 			return error('torrent: no peer or web seed supplied piece ${index}')
 		}
+		write_piece(meta, conf, path, multi, index, data) or { return err }
 	}
 	return path
+}
+
+fn read_piece(path string, offset int, length int) ![]u8 {
+	mut file := os.open_file(path, 'r')!
+	defer {
+		file.close()
+	}
+	mut buf := []u8{len: length}
+	n := file.read_from(u64(offset), mut buf) or { return error('torrent: cannot read web seed piece') }
+	if n != length {
+		return error('torrent: short web seed piece')
+	}
+	return buf
+}
+
+fn write_piece(meta &Torrent, conf ClientConfig, root string, multi bool, index int, data []u8) ! {
+	if !multi {
+		mut file := os.open_file(root, 'r+b')!
+		defer {
+			file.close()
+		}
+		file.seek(i64(index) * i64(meta.piece_length), .start)!
+		file.write(data)!
+		return
+	}
+	for target in piece_targets(meta, index) {
+		out := if target.file_index in conf.index_out {
+			conf.index_out[target.file_index]
+		} else {
+			os.join_path(root, safe_relative(target.path))
+		}
+		mut file := if os.exists(out) { os.open_file(out, 'r+b')! } else { os.create(out)! }
+		file.seek(target.offset, .start)!
+		end := target.piece_offset + int(target.length)
+		file.write(data[target.piece_offset..end])!
+		file.close()
+	}
 }

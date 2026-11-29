@@ -84,7 +84,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 167 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 171 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,7 +106,7 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 167 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 171 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
 | **Still absent** | uTP and protocol encryption. These are documented non-goals, not silent stalls. |
 
@@ -168,7 +168,7 @@ cookies now live in the pure `config` module, with tests that open no file.
 |---|---|
 | **Adds** | `max-concurrent-downloads` gating (waiting vs active), `max-tries`/`retry-delay` already in the worker, `timeout`/`connect-timeout`/`lowest-speed-limit` plumbed to `net.http` `read_timeout`, per-download and global speed limits, `user-agent`/`referer`/custom `header`, cookie load/save (Mozilla format), `netrc` auth, `http-user`/`http-passwd`/`ftp-user`/`ftp-passwd`, proxy (`all-proxy`/`http-proxy`/`https-proxy`/`ftp-proxy`/`no-proxy` + env) via `net.http` `HttpProxy`, `dry-run`, `remote-time`, per-download `checksum=TYPE=DIGEST`, `--conf` config file, `--log` file, `--save-session-interval` autosave, `on-download-complete`/`on-download-error` event hooks (for AV scan) |
 | **Proves** | network-free tests for option parsing, throttle math, cookie/netrc parsing, parameterized-URI expansion, input-file decoding; live paths stay behind CLI/RPC |
-| **Still absent** | SOCKS proxy, TLS client-cert auth (`certificate`/`private-key`/`ca-certificate` flags) — V `net.http` surface, tracked not silently dropped |
+| **Still absent** | Nothing from this milestone. `socks5://` proxies are accepted by V 0.5.2's `HttpProxy`, and `certificate`/`private-key`/`ca-certificate` are passed to `net.http`'s FetchConfig. |
 
 ## Milestone 9 — performance ✅ DONE
 
@@ -198,9 +198,10 @@ are wired into `torrent.ClientConfig` and the RPC/CLI. Metalink 3 parsing,
 location/language/protocol/os preferences, `metalink-base-uri`, `.sig` save and
 chunk checksum verification complete the document path.
 
-Honest limits: `select-file` filters pieces, not multi-file output handles;
-`bt-prioritize-piece` accepts explicit piece indices (not aria2's `head=`
-expression syntax); no live swarm test is in `v test`.
+`select-file` now writes real multi-file output (with `index-out` overrides),
+and `bt-prioritize-piece` understands `head=N`, `tail=N`, `N-M` and single
+indices. Honest limit: no live swarm test is in `v test`; all swarm rules are
+proved with pure decoders and fixtures.
 
 | | |
 |---|---|

@@ -92,9 +92,13 @@ a failed mirror. `disk-cache` (bytes) buffers small chunk writes.
 Swarm and Metalink options: `bt-tracker`, `bt-exclude-tracker`, `bt-max-peers`,
 `bt-request-peer-speed-limit`, `bt-lpd`, `bt-save-metadata`,
 `bt-load-saved-metadata`, `bt-metadata-only`, `dht-entry-point`, `dht-file-path`,
-`select-file`, `seed-ratio`, `seed-time`, `follow-torrent`/`follow-metalink=mem`,
+`select-file` (1-based, writes real multi-file output), `index-out`,
+`bt-prioritize-piece` (`head=N`, `tail=N`, `N-M`, single indices),
+`seed-ratio`, `seed-time`, `follow-torrent`/`follow-metalink=mem`,
 `metalink-base-uri`, `metalink-location`/`language`/`protocol`/`os` and
-`metalink-sig-path`. A `netrc` path and a
+`metalink-sig-path`. `all-proxy`/`http-proxy`/`https-proxy` also accept
+`socks5://` URLs; `certificate`/`private-key`/`ca-certificate` pass client and
+CA certificates to `net.http`. A `netrc` path and a
 Mozilla `cookie-file` are read once at daemon startup, and `input-file` queues
 an aria2-format batch at startup too.
 

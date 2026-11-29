@@ -192,6 +192,8 @@ socket; the wire lives behind the `Fetcher` interface.
 | `Progress` | `{ value }` byte counter; `add(n)` |
 | `HttpFetcher`, `new_http_fetcher()` | HTTP(S) transport with cookies and robots rules |
 | `HttpState` | cookie jar and robots cache shared by one fetcher's downloads |
+| `FetcherConf` | headers, auth, proxy (`http://` or `socks5://`), timeouts, speed limit, disk cache and mutual-TLS paths |
+| `HttpFetcher.load_cookies` / `save_cookies` | Mozilla-format jar round trip |
 | `download(...)`, `download_with_meta(...)` | plan, fetch concurrently, account for bytes |
 
 ```v
@@ -558,6 +560,9 @@ when its SHA1 equals the magnet's info hash.
 | `ClientConfig` | `{ trackers, exclude_trackers, max_peers, request_speed_limit, selected, priorities, save_metadata, load_metadata, metadata_only, dht_data, dht_entry_points, lpd }` |
 | `download_with_config(t, dir, ClientConfig) !string` | the same path with multi-tracker, peer caps, piece subset/priority and metadata options |
 | `piece_order(count, availability, priorities, selected) []int` | pure priority-first then rarest-first order |
+| `pieces_for_files(t, file_indices) []int` | aria2 1-based `select-file` → overlapping pieces |
+| `piece_targets(t, index) []PieceTarget` | one piece → per-file offset/length slices |
+| `parse_piece_priorities(raw, count) map[int]int` | `head=N`, `tail=N`, `N-M` and single-index priorities |
 | `seed_with_limits(meta, dir, port, ratio f64, seconds int) !` | seed until either limit is reached |
 | `should_stop(uploaded, target, elapsed_ns, seconds) bool` | pure seed-limit rule |
 | `discover(trackers, info_hash, peer_id, port, left) ![]Peer` | UDP or HTTP multi-tracker fallback |
