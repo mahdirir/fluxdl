@@ -1,6 +1,6 @@
 # V module API
 
-fluxdl is a V package with thirteen public modules. Install it with
+fluxdl is a V package with fourteen public modules. Install it with
 `v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
@@ -16,7 +16,7 @@ short prefix `fluxdl.*`. See [PACKAGE.md](PACKAGE.md) for installation details.
 - Fallible functions return `!T`. The error strings below are quoted exactly as
   the code produces them, with the `module: ` prefix intact, so a caller can
   match on them.
-- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`) never
+- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`, `media`) never
   touch the network. Anything that does is behind `transfer`, `ftp`, `sftp`,
   `torrent` or `rpc`, and `v test` never opens a socket.
 - An empty plan, an empty queue and an empty peer list are normal values, not
@@ -403,6 +403,29 @@ Only `<file>` entries with a non-empty `name` attribute **and** at least one
 non-empty `<url>` are returned. Hash elements are keyed by their `type`
 attribute, defaulting to `sha256` when absent — the RPC layer prefers sha256,
 then sha1, then md5 when it turns a Metalink into downloads.
+
+## media — HLS and DASH
+
+```v
+import mahdirir.fluxdl.media
+```
+
+The parsers are pure; `MediaFetcher` is the network implementation behind a
+`.m3u8`/`.mpd` URL in `transports.Registry`.
+
+| Symbol | Purpose |
+|---|---|
+| `parse_m3u8(raw string) !HlsPlaylist` | master variants or media segments, in document order |
+| `parse_mpd(raw string) ![]DashRepresentation` | representations, segment template, derived segment count |
+| `select_variant(variants, Preferences) ?Variant` | largest variant within width/height/bandwidth limits |
+| `dash_segments(rep) []MediaSegment` | expand `$Number$`/`$Bandwidth$` templates |
+| `resolve_url(base, reference) string` | absolute/relative/protocol-relative joining |
+| `vtt_to_srt(raw string) string` | WebVTT to SubRip export |
+| `MediaFetcher` / `new_media_fetcher()` | `transfer.Fetcher` that appends segments into one output file |
+
+Segment counts and per-segment sizes are bounded; a hostile manifest cannot
+turn one URL into unbounded disk use. Variant/audio/subtitle selection is by
+the preferences struct; a missing dimension means "any".
 
 ## util — shared validators
 

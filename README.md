@@ -41,7 +41,8 @@ fn main() {
 ```
 
 The public modules are `plan`, `link`, `session`, `transfer`, `rpc`, `util`,
-`config`, `checksum`, `metalink`, `ftp`, `sftp`, `transports` and `torrent`. See
+`config`, `checksum`, `metalink`, `media`, `ftp`, `sftp`, `transports` and
+`torrent`. See
 [docs/PACKAGE.md](docs/PACKAGE.md) for the API surface and publishing notes.
 
 ## Why a new engine
@@ -78,6 +79,7 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **BitTorrent discovery and seeding** | DHT fallback with saved nodes, PEX, LPD, UDP and multiple HTTP trackers, web seeds, magnet metadata exchange; opt-in seeding with ratio/time limits. |
 | **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. |
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
+| **HLS and DASH** | `.m3u8`/`.mpd` URLs fetch playlists and append TS or MP4 segments in order, with variant selection, bounded segments and `.srt` export. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
 
 Fluxget compatibility is deliberate and documented: `getUris` reports one row
@@ -156,7 +158,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 160 tests across eighteen test files
+v test .                  # 167 tests across nineteen test files
 v fmt -w .                # v fmt is law
 ```
 

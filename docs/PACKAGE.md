@@ -1,6 +1,6 @@
 # fluxdl as a V package
 
-`fluxdl` is a V package with twelve public modules and no third-party dependencies.
+`fluxdl` is a V package with fourteen public modules and no third-party dependencies.
 It builds with V 0.5.2.
 
 ## Install
@@ -44,12 +44,14 @@ component (`plan`, `link`, …), because V flattens module prefixes.
 | `transfer` | `Meta`, `Fetcher`, `Options`, `Progress`, `HttpFetcher`, `download`, `download_with_meta` | fetching ranges, with an injectable transport |
 | `rpc` | `Manager`, `new_manager`, `Handler`, `serve`, `version` | the loopback JSON-RPC surface Fluxget calls |
 | `util` | `all_digits`, `int_or`, `i64_or`, `decode_hex_pair`, `secure_equal` | validating untrusted numbers, hex escapes and secrets |
-| `checksum` | `hash_bytes`, `hash_file`, `verify_file` | md5/sha1/sha256 verification |
-| `metalink` | `MetalinkFile`, `parse` | Metalink 4 files, URLs and hashes |
+| `config` | `parse_conf`, `parse_input`, `expand_uri`, `parse_netrc`, cookie file helpers | pure parsers for conf/input/netrc/cookie files |
+| `checksum` | `hash_bytes`, `hash_file`, `verify_file`, `parse_spec` | md5/sha1/sha256 verification, including `TYPE=DIGEST` |
+| `metalink` | `MetalinkFile`, `parse`, `parse_document`, `filter`, `check_chunks` | Metalink 3/4 files, URLs, preferences and chunk hashes |
+| `media` | `parse_m3u8`, `parse_mpd`, `select_variant`, `MediaFetcher`, `vtt_to_srt` | HLS/DASH playlists and segment assembly |
 | `ftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file FTP downloads |
 | `sftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file SFTP downloads via the system client |
-| `transports` | `Registry`, `new`, `register`, `fetcher_for`, `Factory` | one registration point for URL schemes |
-| `torrent` | `Torrent`, `parse`, `parse_magnet`, `download`, `resolve_magnet`, `seed`, `announce`, `handshake`, `new_dht` | bencode, trackers, DHT/PEX/magnets, peer wire, SHA1 pieces, seeding |
+| `transports` | `Registry`, `new`, `register`, `register_media`, `fetcher_for`, `Factory` | one registration point for URL schemes and manifests |
+| `torrent` | `Torrent`, `parse`, `parse_magnet`, `download_with_config`, `seed_with_limits`, `discover`, `new_dht` | bencode, HTTP/UDP trackers, DHT/PEX/LPD/magnets, web seeds, peer wire, SHA1 pieces, seeding |
 
 `transfer.Fetcher` is the seam for callers that want to own the transport:
 implement `head` and `fetch`, then call `transfer.download` with your

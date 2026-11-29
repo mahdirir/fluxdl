@@ -39,8 +39,9 @@ further is a guess the user has to undo.
 ## Live commands
 
 These open network connections and take the same path the RPC server takes.
-`download` also accepts `ftp://` and `sftp://` URLs; `torrent` and `seed` use
-the BitTorrent modules.
+`download` also accepts `ftp://` and `sftp://` URLs, and `.m3u8`/`.mpd` URLs use
+the HLS/DASH media fetcher (segments are appended in order into one file).
+`torrent` and `seed` use the BitTorrent modules.
 
 ### `fluxdl download <url> [options]`
 
