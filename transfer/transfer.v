@@ -43,7 +43,12 @@ pub struct Options {
 pub:
 	connections int
 	min_segment i64
-	cancel      &Cancel = unsafe { nil }
+	// dynamic_segments lets a finished connection take the next queued range
+	// instead of sitting idle. max_connections caps how many workers run at
+	// once; 0 falls back to connections.
+	dynamic_segments bool
+	max_connections  int
+	cancel           &Cancel = unsafe { nil }
 	// timeout_sec bounds one HTTP response read; 0 keeps net.http's default.
 	timeout_sec int
 	// speed_limit caps bytes/sec for this download; 0 means unlimited.
@@ -128,12 +133,16 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		return error('transfer: unknown length for ${url}')
 	}
 
-	segs := if meta.ranges {
-		plan.resume_plan(total, opts.connections, opts.min_segment, done)
-	} else {
+	segs := if !meta.ranges {
 		// No Range support: one connection from byte zero. Any `done` is
 		// discarded too, since we cannot ask for the tail without Range.
 		plan.plan(total, 1, 0)
+	} else if opts.dynamic_segments {
+		// More ranges than connections: a fast connection takes the next
+		// range when it finishes instead of waiting for the slow ones.
+		plan.pieces(total, opts.connections, opts.min_segment, done, 4)
+	} else {
+		plan.resume_plan(total, opts.connections, opts.min_segment, done)
 	}
 	if segs.len == 0 {
 		return 0
@@ -166,16 +175,53 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		return n
 	}
 
-	// Each worker owns exactly one slot of `results`, so no lock or channel is
-	// needed to collect them. The wait group is the only synchronisation.
+	// Each worker owns exactly one slot of `results`, so no lock is needed to
+	// collect its bytes. The completion channel is only a signal: the collecting
+	// loop reads the slot after the worker writes it and hands a free slot the
+	// next range. Ranges are never fetched twice - splitting an in-flight range
+	// would double-count its bytes while the original worker is still writing.
 	mut results := []Result{len: segs.len}
+	finished_ch := chan int{cap: segs.len}
 	mut wg := sync.new_waitgroup()
-	for i, seg in segs {
-		if cancel_requested(opts.cancel) {
-			break
+	mut slots := segs.len
+	if opts.dynamic_segments {
+		slots = opts.connections
+		if opts.max_connections > 0 {
+			slots = opts.max_connections
 		}
+		if slots < 1 {
+			slots = 1
+		}
+		if slots > segs.len {
+			slots = segs.len
+		}
+	}
+	mut pending := segs.clone()
+	mut next_slot := 0
+	mut live := 0
+	for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
 		wg.add(1)
-		go fetch_one_at(url, path, seg, i, fetcher, mut results, wg)
+		go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
+		pending = pending[1..]
+		next_slot++
+		live++
+	}
+	for live > 0 {
+		slot := <-finished_ch
+		live--
+		if opts.dynamic_segments && results[slot].err == '' && !cancel_requested(opts.cancel) && pending.len < slots - live {
+			// The pure rebalance turns one remaining range into two when more
+			// slots are free than ranges waiting: the last range would
+			// otherwise keep all but one connection idle at the finish.
+			pending = plan.rebalance(pending, [], slots - live, opts.min_segment)
+		}
+		for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
+			wg.add(1)
+			go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
+			pending = pending[1..]
+			next_slot++
+			live++
+		}
 	}
 	wg.wait()
 	if cancel_requested(opts.cancel) {
@@ -206,13 +252,15 @@ fn cancel_requested(c &Cancel) bool {
 	return c != unsafe { nil } && c.is_stopped()
 }
 
-fn fetch_one_at(url string, path string, seg plan.Segment, index int, fetcher &Fetcher, mut results []Result, wg &sync.WaitGroup) {
+fn fetch_one_at(url string, path string, seg plan.Segment, index int, fetcher &Fetcher, mut results []Result, finished_ch chan int, wg &sync.WaitGroup) {
 	defer {
 		wg.done()
 	}
 	n := fetcher.fetch(url, seg, path) or {
 		results[index] = Result{ err: err.msg() }
+		finished_ch <- index
 		return
 	}
 	results[index] = Result{ bytes: n }
+	finished_ch <- index
 }

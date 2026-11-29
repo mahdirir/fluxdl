@@ -167,3 +167,131 @@ pub fn total_len(segs []Segment) i64 {
 	}
 	return sum
 }
+
+// pieces turns a plan into finer-grained ranges for an adaptive download.
+//
+// A worker that finishes one range takes the next from the queue, so a fast
+// connection does more work than a slow one. The finer ranges never overlap:
+// each byte is in exactly one piece, which is what keeps byte accounting true.
+// A file that was small enough for one segment stays one piece - splitting it
+// here would undo the minimum-segment rule above.
+pub fn pieces(length i64, connections int, min_segment i64, done i64, per_connection int) []Segment {
+	base := resume_plan(length, connections, min_segment, done)
+	if base.len <= 1 || per_connection <= 1 {
+		return base
+	}
+	mut out := []Segment{}
+	for s in base {
+		size := s.len()
+		for i in 0 .. per_connection {
+			first := s.first + i64(i) * size / i64(per_connection)
+			mut last := s.first + i64(i + 1) * size / i64(per_connection) - 1
+			if i == per_connection - 1 {
+				last = s.last
+			}
+			if first > last {
+				continue
+			}
+			out << Segment{
+				index: out.len
+				first: first
+				last:  last
+			}
+		}
+	}
+	return out
+}
+
+// connection_count resolves the three ways Fluxget asks for "more connections"
+// into one number. `split` is the total; `max_per_server` caps one origin; and a
+// minimum segment can make any split pointless. A caller that sends zeros gets
+// the conservative default of four rather than one connection per byte.
+pub fn connection_count(length i64, split int, max_per_server int, min_segment i64) int {
+	mut n := split
+	if n <= 0 {
+		n = max_per_server
+	}
+	if n <= 0 {
+		n = 4
+	}
+	if max_per_server > 0 && n > max_per_server {
+		n = max_per_server
+	}
+	if length <= 0 {
+		return 1
+	}
+	if min_segment > 0 && length / i64(n) < min_segment {
+		return 1
+	}
+	// An even split that gives a connection zero bytes is not a connection.
+	if length / i64(n) == 0 {
+		return 1
+	}
+	return n
+}
+
+// rebalance is the adaptive half of planning: when a connection frees up, take
+// the largest still-running segment and split it in two. Static splits waste
+// connections on a fast mirror because the other ranges finish and sit idle.
+//
+// `finished` has one entry per input segment; finished ranges are dropped and
+// never fetched again. New segments get fresh indices so a caller can keep using
+// the index as a result-slot number. The result is ordered by first byte and
+// still covers the same bytes exactly once.
+pub fn rebalance(segs []Segment, finished []bool, max_connections int, min_segment i64) []Segment {
+	mut live := []Segment{}
+	mut next_index := 0
+	for i, s in segs {
+		if i < finished.len && finished[i] {
+			continue
+		}
+		if s.len() <= 0 {
+			continue
+		}
+		live << s
+		if s.index >= next_index {
+			next_index = s.index + 1
+		}
+	}
+	if live.len == 0 || max_connections <= 0 || live.len >= max_connections {
+		return live
+	}
+	mut largest := 0
+	for i, s in live {
+		if s.len() > live[largest].len() {
+			largest = i
+		}
+	}
+	s := live[largest]
+	// Splitting a two-byte range gives two one-byte ranges and an extra request.
+	if s.len() < 2 {
+		return live
+	}
+	mid := s.first + s.len() / 2 - 1
+	if mid + 1 > s.last {
+		return live
+	}
+	if min_segment > 0 && (mid - s.first + 1 < min_segment || s.last - mid < min_segment) {
+		return live
+	}
+	left := Segment{
+		index: s.index
+		first: s.first
+		last:  mid
+	}
+	right := Segment{
+		index: next_index
+		first: mid + 1
+		last:  s.last
+	}
+	mut out := []Segment{}
+	for i, seg in live {
+		if i == largest {
+			out << left
+			out << right
+		} else {
+			out << seg
+		}
+	}
+	return out
+}

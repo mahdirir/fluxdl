@@ -2,6 +2,7 @@ module rpc
 
 import fluxdl.checksum
 import fluxdl.link
+import fluxdl.plan
 import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.util
@@ -124,6 +125,8 @@ fn (mut m Manager) run(gid string) {
 	mut out := ''
 	mut conn_opt := ''
 	mut min_opt := ''
+	mut split_opt := ''
+	mut dynamic := false
 	mut retry_opt := ''
 	mut delay_opt := ''
 	mut checksum_opt := ''
@@ -145,7 +148,22 @@ fn (mut m Manager) run(gid string) {
 		}
 		out = d.options['out']
 		conn_opt = d.options['max-connection-per-server']
+		if conn_opt == '' {
+			conn_opt = m.options['max-connection-per-server']
+		}
 		min_opt = d.options['min-split-size']
+		if min_opt == '' {
+			min_opt = m.options['min-split-size']
+		}
+		split_opt = d.options['split']
+		if split_opt == '' {
+			split_opt = m.options['split']
+		}
+		dynamic = util.is_truthy(if 'dynamic-segmentation' in d.options && d.options['dynamic-segmentation'] != '' {
+			d.options['dynamic-segmentation']
+		} else {
+			m.options['dynamic-segmentation']
+		})
 		retry_opt = d.options['max-retries']
 		if retry_opt == '' {
 			retry_opt = m.options['max-retries']
@@ -245,24 +263,26 @@ fn (mut m Manager) run(gid string) {
 		return
 	}
 
-	conn := util.int_or(conn_opt, 4)
 	min_seg := util.i64_or(min_opt, 0)
+	conn := plan.connection_count(meta.length, util.int_or(split_opt, 0), util.int_or(conn_opt, 4), min_seg)
 	retries := util.int_or(retry_opt, 0)
 	delay_ms := util.i64_or(delay_opt, 1000)
 	fetch_start := i64(time.sys_mono_now())
 	opts := transfer.Options{
-		connections: conn
-		min_segment: min_seg
-		cancel:      cancel
-		timeout_sec: http_conf.timeout_sec
-		speed_limit: http_conf.speed_limit
-		user_agent:  http_conf.user_agent
-		referer:     http_conf.referer
-		headers:     http_conf.headers
-		http_user:   http_conf.http_user
-		http_passwd: http_conf.http_passwd
-		proxy:       http_conf.proxy
-		no_proxy:    http_conf.no_proxy
+		connections:      conn
+		min_segment:      min_seg
+		dynamic_segments: dynamic
+		max_connections:  conn
+		cancel:           cancel
+		timeout_sec:      http_conf.timeout_sec
+		speed_limit:      http_conf.speed_limit
+		user_agent:       http_conf.user_agent
+		referer:          http_conf.referer
+		headers:          http_conf.headers
+		http_user:        http_conf.http_user
+		http_passwd:      http_conf.http_passwd
+		proxy:            http_conf.proxy
+		no_proxy:         http_conf.no_proxy
 	}
 	mut succeeded := false
 	for attempt := 0; attempt <= retries; attempt++ {

@@ -119,7 +119,13 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	mut opts := map[string]string{}
 	opts['dir'] = dir
 	opts['max-connection-per-server'] = '4'
+	opts['split'] = '4'
 	opts['min-split-size'] = '1048576'
+	opts['dynamic-segmentation'] = 'false'
+	opts['stream-piece-selector'] = 'default'
+	opts['uri-selector'] = 'inorder'
+	opts['reuse-uri'] = 'false'
+	opts['disk-cache'] = '0'
 	opts['continue'] = 'true'
 	opts['max-retries'] = '0'
 	opts['retry-delay'] = '1000'

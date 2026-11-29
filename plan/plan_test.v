@@ -137,3 +137,77 @@ fn test_a_broken_segment_reports_zero_length_rather_than_a_negative_one() {
 	}
 	assert s.len() == 0, 'a broken segment must not plan a negative range, got ${s.len()}'
 }
+
+fn test_pieces_cover_the_file_exactly_once() {
+	parts := pieces(1000, 2, 0, 0, 4)
+	assert parts.len == 8, 'two ranges times four pieces: ${parts.len}'
+	assert_covers_exactly(parts, 1000)
+	for i, part in parts {
+		assert part.index == i, 'a piece must own a unique result slot: ${part}'
+	}
+}
+
+fn test_pieces_of_a_small_file_stay_one_range() {
+	assert pieces(100, 8, 200, 0, 4).len == 1, 'a sub-minimum file must not be split finer'
+	assert pieces(100, 8, 0, 0, 1).len == 8, 'one piece per range is the plain plan'
+}
+
+fn test_pieces_resume_from_the_offset() {
+	parts := pieces(1000, 2, 0, 400, 4)
+	assert parts[0].first == 400, 'the first piece starts where the resume does: ${parts[0]}'
+	assert parts[parts.len - 1].last == 999, 'the last byte is still covered: ${parts[parts.len - 1]}'
+	assert_covers_exactly(parts, 600)
+}
+
+fn test_connection_count_honours_split_and_the_per_server_cap() {
+	assert connection_count(1000, 8, 4, 0) == 4, 'a four-connection server cap wins over split=8'
+	assert connection_count(1000, 0, 0, 0) == 4, 'a caller that knows nothing gets four connections'
+}
+
+fn test_connection_count_collapses_when_minimum_segments_would_be_too_small() {
+	assert connection_count(1000, 8, 0, 500) == 1, 'two 500-byte pieces is the most this file can take'
+	assert connection_count(3, 8, 0, 0) == 1, 'empty segments are not connections'
+}
+
+fn test_rebalance_splits_the_largest_live_segment() {
+	segs := [
+		Segment{ index: 0, first: 0, last: 199 }
+		Segment{ index: 1, first: 200, last: 299 }
+		Segment{ index: 2, first: 300, last: 399 },
+	]
+	mut done := [false, false, true]
+	next := rebalance(segs, done, 4, 0)
+	assert next.len == 3, 'one finished, one new: still three live segments: ${next.len}'
+	assert next[0].first == 0 && next[0].last == 99, 'the first half of the split: ${next[0]}'
+	assert next[1].first == 100 && next[1].last == 199, 'the second half of the split: ${next[1]}'
+	assert next[2].first == 200 && next[2].last == 299, 'the untouched segment: ${next[2]}'
+	assert next[1].index == 2, 'the finished slot is free to reuse: ${next[1]}'
+	assert_covers_exactly(next, 400 - 100)
+}
+
+fn test_rebalance_never_exceeds_the_connection_cap() {
+	segs := [
+		Segment{ index: 0, first: 0, last: 999 }
+		Segment{ index: 1, first: 1000, last: 1999 },
+	]
+	mut done := [false, false]
+	assert rebalance(segs, done, 2, 0).len == 2, 'at the cap there is no free slot to fill'
+}
+
+fn test_rebalance_keeps_both_halves_above_the_minimum_size() {
+	segs := [Segment{ index: 0, first: 0, last: 999 }]
+	mut done := [false]
+	assert rebalance(segs, done, 4, 600).len == 1, 'a 1000-byte range cannot make two 600-byte ranges'
+	assert rebalance(segs, done, 4, 500).len == 2, 'exactly two minimum ranges is a valid split'
+}
+
+fn test_rebalance_drops_a_finished_segment_without_leaving_a_gap() {
+	segs := [
+		Segment{ index: 0, first: 0, last: 99 }
+		Segment{ index: 1, first: 100, last: 199 },
+	]
+	mut done := [true, false]
+	next := rebalance(segs, done, 1, 0)
+	assert next.len == 1, 'the finished range is gone: ${next.len}'
+	assert next[0].first == 100 && next[0].last == 199, 'the live range is unchanged: ${next[0]}'
+}

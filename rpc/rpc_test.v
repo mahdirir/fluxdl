@@ -364,3 +364,12 @@ fn test_no_torrent_disables_swarm_methods() {
 	allowed := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
 	assert any_str(result_of(allowed)).len == 16, allowed
 }
+
+fn test_connection_options_are_exposed_on_the_wire() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.getGlobalOption","params":[]}')
+	obj := any_map(result_of(raw))
+	assert any_str(field(obj, 'split')) == '4', any_str(field(obj, 'split'))
+	assert any_str(field(obj, 'dynamic-segmentation')) == 'false', any_str(field(obj, 'dynamic-segmentation'))
+	assert any_str(field(obj, 'stream-piece-selector')) == 'default', any_str(field(obj, 'stream-piece-selector'))
+}

@@ -2,6 +2,7 @@ module transfer
 
 import fluxdl.plan
 import os
+import time
 
 // A fetcher that writes deterministic bytes at the segment's offset. It is the
 // whole reason the manager can be tested without a network: every rule below
@@ -136,6 +137,54 @@ fn test_download_with_meta_does_not_probe_a_second_time() {
 	}
 	assert n == 1024, 'got ${n}'
 	assert heads == 1, 'the transfer probed a second time: ${heads}'
+}
+
+// SplitFetcher makes one range slow, so the fast range is guaranteed to finish
+// while the other is still running. That is the only moment adaptive splitting
+// can do anything, and a scheduler that waits for all slots cannot pass this.
+struct SplitFetcher {
+	calls &int
+}
+
+pub fn (f SplitFetcher) head(url string) !Meta {
+	return Meta{ length: 1000, ranges: true }
+}
+
+pub fn (f SplitFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
+	unsafe {
+		*f.calls = *f.calls + 1
+	}
+	if seg.index == 1 {
+		time.sleep(20 * time.millisecond)
+	}
+	mut file := os.open_file(path, 'r+b')!
+	file.seek(seg.first, .start)!
+	mut buf := []u8{len: int(seg.len())}
+	for i in 0 .. buf.len {
+		buf[i] = u8((seg.first + i) % 251)
+	}
+	file.write(buf)!
+	file.close()
+	return seg.len()
+}
+
+fn test_a_finished_connection_takes_over_the_largest_running_range() {
+	p := scratch('adaptive.bin')
+	mut calls := 0
+	f := &SplitFetcher{ calls: &calls }
+	mut progress := &Progress{}
+	n := download('https://example.test/adaptive.bin', 1000, 0, p, Options{
+		connections:      2
+		dynamic_segments: true
+		max_connections:  4
+	}, f, mut progress) or {
+		assert false, err.msg()
+		return
+	}
+	assert calls >= 3, 'the free slot should have taken over part of the slow range: ${calls}'
+	assert n == 1000, 'the extra worker must not change the byte count: ${n}'
+	assert progress.value == 1000, 'progress ${progress.value}'
+	assert os.file_size(p) == 1000, 'file is ${os.file_size(p)} bytes'
 }
 
 fn test_robots_rules_keep_the_longest_prefix() {
