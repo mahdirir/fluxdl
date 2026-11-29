@@ -6,6 +6,7 @@
 module rpc
 
 import fluxdl.config
+import fluxdl.plan
 import fluxdl.util
 import os
 
@@ -31,7 +32,71 @@ pub fn (mut m Manager) apply_overrides(overrides map[string]string, log_path str
 pub fn (mut m Manager) load_startup_files() {
 	m.load_netrc()
 	m.load_cookies()
+	m.load_server_stats()
 	m.load_input_file()
+}
+
+fn (mut m Manager) load_server_stats() {
+	path := m.options['server-stat-if']
+	if path == '' || !os.exists(path) {
+		return
+	}
+	raw := os.read_file(path) or {
+		m.notice('server stats not read: ${err.msg()}')
+		return
+	}
+	for s in plan.decode_server_stats(raw) {
+		m.server_stats[s.uri] = s
+	}
+	m.notice('server stats loaded ${m.server_stats.len} row(s)')
+}
+
+// record_server folds one probe into the feedback table. Round trips are
+// averaged rather than replaced so a single fast probe cannot hide a slow
+// mirror for the rest of the daemon's life.
+pub fn (mut m Manager) record_server(uri string, ok bool, bytes i64, rtt_ns i64) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	old := m.server_stats[uri]
+	mut s := plan.ServerStat{
+		uri:       uri
+		successes: old.successes
+		failures:  old.failures
+		bytes:     old.bytes
+		rtt_ns:    old.rtt_ns
+	}
+	if ok {
+		s.successes++
+		s.bytes = bytes
+	} else {
+		s.failures++
+	}
+	if rtt_ns > 0 {
+		s.rtt_ns = if old.rtt_ns > 0 { (old.rtt_ns + rtt_ns) / 2 } else { rtt_ns }
+	}
+	m.server_stats[uri] = s
+}
+
+// save_server_stats flushes the mirror feedback table with a temp file and a
+// rename, so a crash cannot leave a half-written table that poisons the next
+// daemon run.
+pub fn (mut m Manager) save_server_stats() {
+	path := m.options['server-stat-of']
+	if path == '' {
+		return
+	}
+	mut rows := []plan.ServerStat{}
+	for _, s in m.server_stats {
+		rows << s
+	}
+	tmp := path + '.tmp'
+	os.write_file(tmp, plan.encode_server_stats(rows)) or {
+		m.notice('server stats not written: ${err.msg()}')
+		return
+	}
+	os.mv(tmp, path) or { m.notice('server stats not renamed: ${err.msg()}') }
 }
 
 fn (mut m Manager) load_netrc() {

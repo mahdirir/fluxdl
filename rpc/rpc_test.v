@@ -382,6 +382,20 @@ fn test_force_sequential_expands_one_uri_into_separate_rows() {
 	assert m.downloads.len == 2, 'two concrete URIs, two rows: ${m.downloads.len}'
 }
 
+fn test_mirror_probes_update_the_server_stats_table() {
+	mut m := new_test_manager('')
+	m.record_server('https://a/f', false, 0, 20)
+	m.record_server('https://a/f', true, 1024, 10)
+	stat := m.server_stats['https://a/f']
+	assert stat.failures == 1 && stat.successes == 1, '${stat}'
+	assert stat.bytes == 1024 && stat.rtt_ns == 15, '${stat}'
+	path := os.join_path(os.temp_dir(), 'fluxdl-rpc-test', 'server-stats.dat')
+	os.rm(path) or {}
+	m.options['server-stat-of'] = path
+	m.save_server_stats()
+	assert os.exists(path), 'the feedback table must survive a restart'
+}
+
 fn test_input_file_queues_expanded_uris_with_their_options() {
 	mut m := new_test_manager('')
 	path := os.join_path(os.temp_dir(), 'fluxdl-rpc-test', 'input.txt')

@@ -207,6 +207,7 @@ pub fn (mut m Manager) save_now() {
 	if m.cookie_path != '' {
 		m.http.save_cookies(m.cookie_path) or { m.notice('cookie save failed: ${err.msg()}') }
 	}
+	m.save_server_stats()
 }
 
 // restore_session re-queues the downloads from the aria2-format session file.

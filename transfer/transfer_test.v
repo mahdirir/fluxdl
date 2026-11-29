@@ -195,6 +195,29 @@ fn test_netrc_supplies_auth_only_when_no_user_is_configured() {
 	assert explicit.get_custom('Authorization') or { '' } != h.get_custom('Authorization') or { '' }, 'an explicit user must win'
 }
 
+fn test_disk_cache_buffers_small_chunks_until_flush() {
+	p := scratch('cache.bin')
+	os.write_file(p, '') or { panic(err.msg()) }
+	mut w := &ChunkWriter{
+		file:        os.open_file(p, 'r+b')!
+		cache_limit: 8
+		base:        0
+	}
+	req := &http.Request{ user_ptr: voidptr(w) }
+	write_chunk(req, [u8(1), 2, 3], 0, 0, 206) or { panic(err.msg()) }
+	assert w.cache.len == 3, 'cache length ${w.cache.len}'
+	assert os.file_size(p) == 0, 'a buffered chunk must not reach the file yet'
+	assert w.written == 3, 'the accounting counts buffered bytes: ${w.written}'
+	write_chunk(req, [u8(4), 5, 6], 0, 0, 206) or { panic(err.msg()) }
+	assert os.file_size(p) == 0, 'still below the cache limit'
+	write_chunk(req, [u8(7), 8, 9], 0, 0, 206) or { panic(err.msg()) }
+	assert w.flushed == 9 && w.cache.len == 0, 'the buffer flushed at the limit: ${w.flushed}/${w.cache.len}'
+	w.flush_cache() or { panic(err.msg()) }
+	w.file.close()
+	bytes := os.read_bytes(p) or { panic(err.msg()) }
+	assert bytes.len == 9 && bytes[0] == 1 && bytes[8] == 9, 'flushed bytes keep their order'
+}
+
 fn test_a_finished_connection_takes_over_the_largest_running_range() {
 	p := scratch('adaptive.bin')
 	mut calls := 0

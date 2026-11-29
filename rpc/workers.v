@@ -127,6 +127,9 @@ fn (mut m Manager) run(gid string) {
 	mut min_opt := ''
 	mut split_opt := ''
 	mut dynamic := false
+	mut selector := ''
+	mut stream_selector := ''
+	mut reuse_uri := false
 	mut retry_opt := ''
 	mut delay_opt := ''
 	mut checksum_opt := ''
@@ -163,6 +166,19 @@ fn (mut m Manager) run(gid string) {
 			d.options['dynamic-segmentation']
 		} else {
 			m.options['dynamic-segmentation']
+		})
+		selector = d.options['uri-selector']
+		if selector == '' {
+			selector = m.options['uri-selector']
+		}
+		stream_selector = d.options['stream-piece-selector']
+		if stream_selector == '' {
+			stream_selector = m.options['stream-piece-selector']
+		}
+		reuse_uri = util.is_truthy(if 'reuse-uri' in d.options && d.options['reuse-uri'] != '' {
+			d.options['reuse-uri']
+		} else {
+			m.options['reuse-uri']
 		})
 		retry_opt = d.options['max-retries']
 		if retry_opt == '' {
@@ -230,19 +246,35 @@ fn (mut m Manager) run(gid string) {
 	// reads them, so they must be installed before it runs.
 	m.http.set_conf(http_conf)
 
-	// Mirror liveness: use the first source that answers a bounded probe.
+	// Mirror liveness: ask the selector for the next source and record each
+	// probe so the next download can prefer a mirror that actually answered.
 	mut chosen := ''
 	mut meta := transfer.Meta{}
 	mut chosen_fetcher := m.fetcher
-	for u in uris {
+	mut used := map[string]bool{}
+	for {
+		mut u := plan.choose_uri(uris, m.server_stats, selector, used)
+		if u == '' && reuse_uri && used.len > 0 {
+			// Every mirror failed once; reuse-uri lets a retry try them again
+			// instead of failing a download permanently after a blip.
+			used = map[string]bool{}
+			u = plan.choose_uri(uris, m.server_stats, selector, used)
+		}
+		if u == '' {
+			break
+		}
+		used[u] = true
 		if cancel.is_stopped() {
 			return
 		}
 		candidate_fetcher := m.fetcher_for(u)
+		probe_start := i64(time.sys_mono_now())
 		probe := candidate_fetcher.head(u) or {
+			m.record_server(u, false, 0, i64(time.sys_mono_now()) - probe_start)
 			m.notice('mirror down for ${gid}: ${err.msg()}')
 			continue
 		}
+		m.record_server(u, true, probe.length, i64(time.sys_mono_now()) - probe_start)
 		chosen = u
 		meta = probe
 		chosen_fetcher = candidate_fetcher
@@ -279,6 +311,7 @@ fn (mut m Manager) run(gid string) {
 		min_segment:      min_seg
 		dynamic_segments: dynamic
 		max_connections:  conn
+		stream_selector:  stream_selector
 		cancel:           cancel
 		timeout_sec:      http_conf.timeout_sec
 		speed_limit:      http_conf.speed_limit
@@ -434,6 +467,7 @@ fn (m &Manager) http_conf_locked(per map[string]string) transfer.FetcherConf {
 			60))
 		speed_limit: util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
 			0))
+		disk_cache:  util.int_or(pick('disk-cache'), 0)
 		netrc:       m.netrc.clone()
 	}
 }

@@ -83,7 +83,11 @@ and the on-disk session format keep their established names.
 are mirrors of one row. `checksum` accepts either a bare digest or
 `md5=`/`sha1=`/`sha256=DIGEST`. `max-tries` is an alias of `max-retries`;
 `split`, `max-connection-per-server`, `min-split-size` and
-`dynamic-segmentation` decide how byte ranges are shared. A `netrc` path and a
+`dynamic-segmentation` decide how byte ranges are shared; `stream-piece-selector`
+(`default`/`inorder`/`random`/`geom`) orders the pieces. Mirrors are chosen by
+`uri-selector` (`inorder`/`feedback`/`adaptive`) using a persisted table from
+`server-stat-if`/`server-stat-of`, with `reuse-uri` allowing a retry to revisit
+a failed mirror. `disk-cache` (bytes) buffers small chunk writes. A `netrc` path and a
 Mozilla `cookie-file` are read once at daemon startup, and `input-file` queues
 an aria2-format batch at startup too.
 

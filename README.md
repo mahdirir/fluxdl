@@ -64,7 +64,7 @@ interchangeable, and the hot paths are measured rather than assumed.
 
 | | |
 |---|---|
-| **Multi-connection downloads over HTTP(S)** | One file, N ranges, `Range: bytes=first-last`. Even segments, remainder on segment zero, nothing past EOF — arithmetic that makes the progress bar finish when it looks finished. `split`, `min-split-size`, `max-connection-per-server` and opt-in `dynamic-segmentation` decide how the ranges are shared. |
+| **Multi-connection downloads over HTTP(S)** | One file, N ranges, `Range: bytes=first-last`. Even segments, remainder on segment zero, nothing past EOF — arithmetic that makes the progress bar finish when it looks finished. `split`, `min-split-size`, `max-connection-per-server` and opt-in `dynamic-segmentation` decide how the ranges are shared; piece and URI selectors decide the order. |
 | **Resume** | Reads what is on disk and plans only the remainder. An offset that overshoots the file yields an empty plan rather than a request for a byte that does not exist. |
 | **Servers that ignore `Range`** | A one-byte probe detects a 200 answer and collapses the download to one connection instead of writing N copies of the body into one file. |
 | **Session save/restore in a compatible flat format** | `--save-session` shape, written atomically by rename, and a reader that loses **one** line on corruption rather than the whole queue. |
@@ -156,7 +156,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 136 tests across fifteen test files
+v test .                  # 144 tests across sixteen test files
 v fmt -w .                # v fmt is law
 ```
 

@@ -7,6 +7,7 @@
 module rpc
 
 import fluxdl.config
+import fluxdl.plan
 import fluxdl.transfer
 import fluxdl.transports
 import os
@@ -99,6 +100,9 @@ pub mut:
 	// paths; notices never contain the RPC secret.
 	log_path    string
 	cookie_path string
+	// server_stats is the mirror feedback table, loaded from server-stat-if
+	// and flushed to server-stat-of on autosave.
+	server_stats map[string]plan.ServerStat
 	// Global results are cached the same way as rows: a version bump on any
 	// queue or settings mutation is the only thing that invalidates them.
 	queue_version   int
@@ -133,6 +137,9 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['uri-selector'] = 'inorder'
 	opts['reuse-uri'] = 'false'
 	opts['disk-cache'] = '0'
+	opts['server-stat-if'] = ''
+	opts['server-stat-of'] = ''
+	opts['server-stat-timeout'] = '0'
 	opts['continue'] = 'true'
 	opts['max-retries'] = '0'
 	opts['max-tries'] = '0'
@@ -175,6 +182,7 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		order:        []
 		options:      opts
 		netrc:        map[string]config.Auth{}
+		server_stats: map[string]plan.ServerStat{}
 		session_path: session_path
 		secret:       secret
 		fetcher:      fetcher

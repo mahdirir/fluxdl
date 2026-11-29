@@ -45,6 +45,9 @@ pub mut:
 	no_proxy    string
 	timeout_sec int
 	speed_limit i64
+	// disk_cache buffers small response chunks before writing them. It is a
+	// byte count; 0 writes each chunk straight to the file.
+	disk_cache int
 	// netrc is parsed once at startup by the caller, so no request reads a
 	// credential file. An explicit http-user always wins over netrc.
 	netrc map[string]config.Auth
@@ -417,6 +420,8 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 		file:        os.open_file(path, 'r+b')!
 		speed_limit: conf.speed_limit
 		started_ns:  i64(time.sys_mono_now())
+		cache_limit: conf.disk_cache
+		base:        seg.first
 	}
 	w.file.seek(seg.first, .start)!
 	defer {
@@ -446,6 +451,9 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	if res.status_code != 200 && res.status_code != 206 {
 		return error('transfer: HTTP ${res.status_code} for ${seg.range_header()}')
 	}
+	// A cached writer has not written the tail yet; flush before checking the
+	// byte count, or a short final write would look like a short response.
+	w.flush_cache()!
 	// A short segment is a corrupt download, not a success. The output file is
 	// only shrunk when stale, not padded to the planned size, so this byte
 	// count is the check that catches a truncated body.
@@ -531,6 +539,22 @@ mut:
 	written     i64
 	speed_limit i64
 	started_ns  i64
+	cache       []u8
+	cache_limit int
+	flushed     i64
+	base        i64
+}
+
+// flush_cache writes buffered bytes at their absolute offset. The cursor is
+// tracked explicitly because a buffered chunk must not move the file handle.
+fn (mut w ChunkWriter) flush_cache() ! {
+	if w.cache.len == 0 {
+		return
+	}
+	w.file.seek(w.base + w.flushed, .start)!
+	w.file.write(w.cache)!
+	w.flushed += w.cache.len
+	w.cache.clear()
 }
 
 fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int) ! {
@@ -538,7 +562,15 @@ fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int)
 		return
 	}
 	mut w := unsafe { &ChunkWriter(request.user_ptr) }
-	w.file.write(chunk)!
+	if w.cache_limit > 0 {
+		w.cache << chunk
+		if w.cache.len >= w.cache_limit {
+			w.flush_cache()!
+		}
+	} else {
+		w.file.write(chunk)!
+		w.flushed += chunk.len
+	}
 	w.written += chunk.len
 	// Throttle to speed_limit bytes/sec on average: sleep the difference
 	// between elapsed time and the time the written bytes are allowed.

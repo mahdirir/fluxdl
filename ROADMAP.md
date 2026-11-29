@@ -84,7 +84,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 136 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 144 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,7 +106,7 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 136 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 144 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
 | **Still absent** | uTP and protocol encryption. These are documented non-goals, not silent stalls. |
 
@@ -170,15 +170,16 @@ cookies now live in the pure `config` module, with tests that open no file.
 | **Proves** | network-free tests for option parsing, throttle math, cookie/netrc parsing, parameterized-URI expansion, input-file decoding; live paths stay behind CLI/RPC |
 | **Still absent** | SOCKS proxy, TLS client-cert auth (`certificate`/`private-key`/`ca-certificate` flags) — V `net.http` surface, tracked not silently dropped |
 
-## Milestone 9 — performance (in progress)
+## Milestone 9 — performance ✅ DONE
 
 What IDM proved: static splits waste connections; adaptive splits win.
-
-Done so far: `split`/`min-split-size`/`max-connection-per-server` are resolved
-into one connection count, `dynamic-segmentation= true` splits the file into
-non-overlapping pieces that free connections take over, and `plan.rebalance`
-splits a queued range when more slots are free than ranges. Still to do: the
-piece/URI selectors, server-stat persistence, `reuse-uri` and the disk cache.
+`split`/`min-split-size`/`max-connection-per-server` resolve into one count,
+`dynamic-segmentation=true` hands non-overlapping pieces to free connections,
+and `plan.rebalance` splits a queued range when more slots are free than ranges.
+`stream-piece-selector` (`default`/`inorder`/`random`/`geom`) orders pieces;
+`uri-selector` (`inorder`/`feedback`/`adaptive`) picks mirrors using a persisted
+`server-stat-if`/`server-stat-of` table; `reuse-uri` lets a retry revisit a
+failed mirror; `disk-cache` buffers small response chunks before a write.
 
 | | |
 |---|---|

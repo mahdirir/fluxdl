@@ -40,6 +40,9 @@ Pure functions, no sockets.
 | `connection_count(length i64, split, max_per_server int, min_segment i64) int` | resolves the three connection options into one bounded count |
 | `pieces(length, done i64, connections int, min_segment i64, per_connection int) []Segment` | non-overlapping fine-grained ranges for adaptive scheduling |
 | `rebalance(segs []Segment, finished []bool, max_connections int, min_segment i64) []Segment` | splits the largest queued range when more slots are free than ranges |
+| `stream_order(count int, selector string, seed i64) []int` | `inorder`, seeded `random` or `geom` preview order over piece indices |
+| `ServerStat` / `encode_server_stats` / `decode_server_stats` | persisted mirror feedback: successes, failures, bytes, round trip |
+| `choose_uri(uris, stats, selector, used) string` | next unused mirror by `inorder`, `feedback` or `adaptive` |
 
 ```v
 for seg in plan.plan(1048576, 4, 0) {

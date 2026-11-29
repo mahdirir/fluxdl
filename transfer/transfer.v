@@ -48,7 +48,10 @@ pub:
 	// once; 0 falls back to connections.
 	dynamic_segments bool
 	max_connections  int
-	cancel           &Cancel = unsafe { nil }
+	// stream_selector orders the queued pieces: `inorder`, `random` or `geom`
+	// (preview). The default is sequential.
+	stream_selector string
+	cancel          &Cancel = unsafe { nil }
 	// timeout_sec bounds one HTTP response read; 0 keeps net.http's default.
 	timeout_sec int
 	// speed_limit caps bytes/sec for this download; 0 means unlimited.
@@ -133,7 +136,7 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		return error('transfer: unknown length for ${url}')
 	}
 
-	segs := if !meta.ranges {
+	mut segs := if !meta.ranges {
 		// No Range support: one connection from byte zero. Any `done` is
 		// discarded too, since we cannot ask for the tail without Range.
 		plan.plan(total, 1, 0)
@@ -143,6 +146,13 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		plan.pieces(total, opts.connections, opts.min_segment, done, 4)
 	} else {
 		plan.resume_plan(total, opts.connections, opts.min_segment, done)
+	}
+	if opts.stream_selector != '' && opts.stream_selector != 'default' {
+		mut ordered := []plan.Segment{}
+		for i in plan.stream_order(segs.len, opts.stream_selector, total + done) {
+			ordered << segs[i]
+		}
+		segs = ordered.clone()
 	}
 	if segs.len == 0 {
 		return 0
