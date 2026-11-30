@@ -36,6 +36,7 @@ Read once, and add to the list when you meet a new one:
   `json2.encode(x)`.
 - `os.read_bytes` refuses a path containing `..`, and `os.join_path` **quotes** an
   argument starting with `..`. Build the path yourself and normalise it by hand.
+- `hkdf.key`'s `info` argument is a *string of raw bytes*, not hex text: RFC 5869 vectors need `hex.decode(info).bytestr()`. Passing the ASCII hex spelling silently derives the wrong keys.
 - `http.download_file_with_progress` only forwards chunks to a custom Downloader
   when the status is **200**; a ranged answer is 206 and receives no chunks. Use
   `FetchConfig.on_progress_body` instead — it fires for 206 too, with the status

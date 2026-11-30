@@ -93,10 +93,11 @@ differences are in [the compatibility note](docs/compat/fluxget.md).
 
 Honest, because a list like this is the only thing that makes the list useful.
 
-- **Some uTP and MSE features.** uTP now has reordering, retransmission, SACK
-  and window-based congestion control, but still has no delay-based control and
-  no autonomous retransmit timer; MSE is obfuscation, not privacy. Optional TLS
-  peers are certificate-verified but non-standard and both ends must opt in.
+- **Full protocol interoperability is limited.** uTP has reordering, SACK,
+  retransmission and both window- and delay-based control, but the zero-timestamp
+  path uses a deterministic half-RTT proxy and the LEDBAT decrease is not
+  RFC-6817 rate-limited. MSE obfuscation is not privacy; authenticated AES-GCM
+  MSE and TLS are non-standard and both ends must run the same code.
 - **Fluxget's `platform/contract_test.v`.** That pure test does not talk to an
   engine. Fluxget's real live test, `rpc/fluxdl_cutover_test.v`, has passed
   against this server (`FLUXDL_BIN=<binary>`, 2/2 green); local wire shapes are
@@ -167,7 +168,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 301 tests across thirty-four test files
+v test .                  # 367 tests across forty test files
 v fmt -w .                # v fmt is law
 ```
 

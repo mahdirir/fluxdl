@@ -21,6 +21,8 @@ import fluxdl.transports
 import fluxdl.session
 import fluxdl.transfer
 import fluxdl.util
+import encoding.hex
+import io
 import net.http
 import time
 
@@ -59,6 +61,10 @@ fn usage() {
   fluxdl --conf path --log path <command> ...
       Global flags: read aria2-style key=value options from a file and append
       daemon notices to a log. --input-file is an option inside the conf file.
+
+  fluxdl sandbox-child --kind <kind> [--input <hex>]
+      Internal child used by the process sandbox. Reads raw bytes from stdin
+      unless --input is given, validates them and writes canonical bytes back.
 
   fluxdl guard -- <child args>
       Opt-in watchdog: restart the child with bounded backoff. OS scheduling
@@ -113,22 +119,20 @@ fn gate_metainfo(raw []u8, policy sandbox.Policy) {
 		input:  raw
 		policy: policy
 	}
-	child := os.getenv('FLUXDL_SANDBOX_CHILD')
-	if child != '' {
-		sandbox.dispatch(&sandbox.ProcessRunner{
-			executable:       child
-			max_output_bytes: sandbox.default_max_output_bytes
-			timeout_ms:       sandbox.default_timeout_ms
-		}, job) or {
-			eprintln('fluxdl: ${err.msg()}')
-			exit(1)
-		}
-		return
+	mut child := os.getenv('FLUXDL_SANDBOX_CHILD')
+	if child == '' {
+		child = os.executable()
 	}
-	sandbox.gate(job) or {
+	sandbox.dispatch(&sandbox.ProcessRunner{
+		executable:       child
+		extra_argv:       ['sandbox-child']
+		max_output_bytes: sandbox.default_max_output_bytes
+		timeout_ms:       sandbox.default_timeout_ms
+	}, job) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
 	}
+	return
 }
 
 fn check_torrent_paths(meta &torrent.Torrent, dir string, policy sandbox.Policy) {
@@ -203,6 +207,7 @@ fn main() {
 		'seed' { cmd_seed(args[1..]) }
 		'serve' { cmd_serve(args[1..], conf_path, log_path) }
 		'guard' { cmd_guard(args[1..]) }
+		'sandbox-child' { cmd_sandbox_child(args[1..]) }
 		else {
 			usage()
 			exit(1)
@@ -565,6 +570,47 @@ struct TimerSleeper {}
 
 fn (s TimerSleeper) sleep_ms(ms int) {
 	time.sleep(time.Duration(ms) * time.millisecond)
+}
+
+fn cmd_sandbox_child(args []string) {
+	mut kind := ''
+	mut payload := ''
+	mut i := 0
+	for i < args.len {
+		a := args[i]
+		if a == '--kind' && i + 1 < args.len {
+			kind = args[i + 1]
+			i += 2
+			continue
+		}
+		if a == sandbox.input_flag && i + 1 < args.len {
+			payload = args[i + 1]
+			i += 2
+			continue
+		}
+		eprintln('fluxdl sandbox-child: unknown argument ${a}')
+		exit(2)
+	}
+	if kind == '' {
+		eprintln('fluxdl sandbox-child: --kind is required')
+		exit(2)
+	}
+	input := if payload != '' {
+		hex.decode(payload) or {
+			eprintln('fluxdl sandbox-child: bad --input: ${err.msg()}')
+			exit(1)
+		}
+	} else {
+		io.read_all(reader: os.stdin()) or {
+			eprintln('fluxdl sandbox-child: cannot read stdin: ${err.msg()}')
+			exit(1)
+		}
+	}
+	out := sandbox.run_child(kind, input) or {
+		eprintln('fluxdl sandbox-child: ${err.msg()}')
+		exit(1)
+	}
+	print(out.bytestr())
 }
 
 fn cmd_guard(args []string) {

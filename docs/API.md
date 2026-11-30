@@ -648,7 +648,10 @@ when its SHA1 equals the magnet's info hash.
 | `utp_state` helpers | pure SACK, receive reassembly, cwnd/RTO simulation behind `UtpConn` |
 | `accept_encrypted`, `seed_encrypted` | inbound MSE/PE handshake and seeding over the encrypted stream |
 | `TlsWireConfig`, `handshake_tls` | opt-in certificate-verified TLS Wire (non-standard for BitTorrent) |
-| `ProcessRunner` (in `sandbox`) | real capped child-process Runner for untrusted swarm bytes |
+| `ProcessRunner`, `run_child` (in `sandbox`) | real capped child-process Runner and the built-in canonical re-encoder |
+| `encode(t) ![]u8` | canonical bencode of the safe metainfo subset, used by the sandbox child |
+| `handshake_mse_secure` | authenticated AES-GCM MSE (HKDF + transcript binding), non-interoperable with stock peers |
+| `connect_tls_or_fallback`, `TlsMode` | private reserved-bit negotiation with `prefer`/`require` downgrade rules |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!

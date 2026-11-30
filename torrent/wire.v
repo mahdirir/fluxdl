@@ -59,8 +59,7 @@ fn handshake_over(info_hash []u8, peer_id string, mut wire Wire) !&Conn {
 	mut msg := []u8{}
 	msg << u8(19)
 	msg << 'BitTorrent protocol'.bytes()
-	mut reserved := []u8{len: 8}
-	reserved[5] = 0x10
+	reserved := negotiated_reserved(false)
 	msg << reserved
 	msg << info_hash
 	msg << peer_id.bytes()
@@ -91,9 +90,14 @@ fn handshake_over(info_hash []u8, peer_id string, mut wire Wire) !&Conn {
 // handshake_utp opens a BEP 29 stream and completes the BitTorrent handshake
 // over it. It is opt-in; TCP remains the default.
 pub fn handshake_utp(peer Peer, info_hash []u8, peer_id string) !&Conn {
-	conn := dial_utp(peer, 10000) or {
+	mut conn := dial_utp(peer, 10000) or {
 		return error('torrent: uTP dial failed: ${err.msg()}')
 	}
+	// Delay-based control and the autonomous retransmit pump are opt-in. Enable
+	// both here so the uTP path uses the features this tree ships; the pump is
+	// driven from recv()/send(), so no background goroutine is required.
+	conn.enable_delay_control()
+	conn.enable_auto_retransmit()
 	return handshake_over(info_hash, peer_id, mut &UtpWire{ conn: conn })
 }
 

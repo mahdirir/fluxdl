@@ -86,7 +86,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 301 tests across twenty-eight test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 367 tests across twenty-eight test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -108,10 +108,10 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 301 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 367 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
 | **Added later** | A minimal BEP 29 uTP channel (`-u`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
-| **Still absent** | Congestion control/retransmission in uTP, an incoming encrypted-connection path, and privacy-grade guarantees (MSE is obfuscation, not secrecy) |
+| **Still absent** | True one-way-delay measurement when peers send no timestamps, RFC-6817 decrease rate limiting, and interoperability with stock MSE/TLS peers (our authenticated MSE and TLS are opt-in protocols) |
 
 **Security note:** this client still parses swarm data in the same process as
 the user's files. The new `sandbox/` module supplies the pure capability checks
@@ -213,7 +213,7 @@ enabled; the default `v test` run stays offline.
 |---|---|
 | **Adds** | UDP tracker, web-seeding (BEP19), multi-tracker (`bt-tracker`/`bt-exclude-tracker`), DHT routing-table persistence (`dht.dat`/`dht6.dat` + `dht-entry-point`), LPD, `bt-max-peers`/`bt-request-peer-speed-limit`, `seed-ratio`/`seed-time`, `select-file`/`index-out` selective download, `bt-prioritize-piece`, `bt-save-metadata`/`bt-load-saved-metadata`/`bt-metadata-only`, `follow-torrent`/`follow-metalink` `mem`, Metalink 3.0 + `metalink-location`/`language`/`protocol`/`os` prefs + chunk-checksum validation mid-download + `.sig` save + `metalink-base-uri` |
 | **Proves** | tracker/parse tests stay offline; swarm tests behind env-gated ≤1 MiB cap like the existing 1 MiB suite |
-| **Still absent** | A process-level sandbox Runner (supplied by the embedder); uTP is minimal and MSE is obfuscation-only |
+| **Still absent** | Embedder-provided sandbox child policies beyond the built-in canonical re-encoder; stock-peer interoperability for the secure transports |
 
 ## Milestone 11 — media and integration ✅ DONE
 

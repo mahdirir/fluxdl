@@ -88,9 +88,7 @@ pub fn handshake(peer Peer, info_hash []u8, peer_id string) !&Conn {
 	msg << 'BitTorrent protocol'.bytes()
 	// Bit 4 of the fifth reserved byte advertises the extension protocol
 	// (BEP 10), which magnet metadata and PEX both travel over.
-	mut reserved := []u8{len: 8}
-	reserved[5] = 0x10
-	msg << reserved
+	msg << negotiated_reserved(true)
 	msg << info_hash
 	msg << peer_id.bytes()
 	socket.write(msg)!

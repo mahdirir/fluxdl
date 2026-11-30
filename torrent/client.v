@@ -44,7 +44,9 @@ pub:
 	lpd                 bool
 	// transport is "tcp" (default) or "utp". encryption is "false" (default),
 	// "true" or "prefer" (encrypted first, TCP fallback).
-	transport  string
+	transport string
+	// encryption is "false", "true", "prefer", "secure" (authenticated AES-GCM
+	// MSE, non-standard) or "prefer_secure" (with a plain fallback).
 	encryption string
 	// tls is opt-in and non-standard: both ends must agree. server_name gives
 	// certificate verification a stable identity for an IP-literal peer.
@@ -52,8 +54,18 @@ pub:
 }
 
 fn connect_peer(peer Peer, info_hash []u8, peer_id string, transport string, encryption string, tls TlsWireConfig) !&Conn {
-	if transport == 'tls' {
-		return handshake_tls(peer, info_hash, peer_id, tls)
+	if transport == 'tls' || transport == 'tls-prefer' {
+		mode := if transport == 'tls' { TlsMode.require } else { TlsMode.prefer }
+		encrypted := encryption == 'true' || encryption == 'prefer'
+		return connect_tls_or_fallback(peer, info_hash, peer_id, tls, mode, encrypted)
+	}
+	if encryption == 'secure' || encryption == 'prefer_secure' {
+		return handshake_mse_secure(peer, info_hash, peer_id) or {
+			if encryption == 'secure' {
+				return err
+			}
+			return handshake(peer, info_hash, peer_id)
+		}
 	}
 	if transport == 'utp' {
 		return handshake_utp(peer, info_hash, peer_id)

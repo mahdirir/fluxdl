@@ -121,8 +121,10 @@ trackers, DHT fallback, PEX and the peer wire protocol. Pieces are chosen
 rarest-first and verified against the SHA1 hashes in the metainfo. `-u` selects
 uTP (reordering, retransmission, SACK, window-based control but no delay-based
 control or autonomous retransmit timer); `-t tls` requires both ends to opt in
-to certificate-verified TLS with `--tls-name`; `-e` selects MSE/PE-style
-obfuscation (`prefer` falls back to TCP). MSE is not privacy.
+to certificate-verified TLS with `--tls-name` (`-t tls-prefer` falls back to
+MSE/TCP); `-e` selects MSE/PE-style obfuscation, and `-e secure` uses
+authenticated AES-GCM MSE. The secure and TLS transports are non-standard:
+both ends must run the same code. MSE obfuscation is not privacy.
 
 `FLUXDL_SANDBOX=1` enables the pure capability checks from `sandbox/` before
 parsing the torrent and before writing its file paths. The daemon accepts the

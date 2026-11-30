@@ -198,6 +198,9 @@ pub mut:
 	backoff       int
 	sent_count    int
 	retrans_count int
+	// LEDBAT window lives alongside cwnd; the sender uses the smaller of the
+	// two. It is disabled until enable_delay_control() is called.
+	delay_ctl UtpDelayController
 }
 
 pub fn new_utp_sender(mtu int, rto_ticks u64, initial_ack u16) UtpSender {
@@ -209,6 +212,7 @@ pub fn new_utp_sender(mtu int, rto_ticks u64, initial_ack u16) UtpSender {
 		cwnd:          utp_initial_cwnd_packets * unit
 		ssthresh:      utp_initial_ssthresh_packets * unit
 		highest_acked: initial_ack
+		delay_ctl:     new_utp_delay_controller(unit, 0, false)
 	}
 }
 
@@ -221,7 +225,35 @@ pub fn (s &UtpSender) in_flight_bytes() int {
 }
 
 pub fn (s &UtpSender) can_send() bool {
-	return s.in_flight_bytes() < s.cwnd
+	return s.in_flight_bytes() < s.effective_cwnd()
+}
+
+// effective_cwnd is the window both controllers agree on: the delay-based
+// cap only applies once it is explicitly enabled.
+pub fn (s &UtpSender) effective_cwnd() int {
+	return s.delay_ctl.effective_cwnd(s.cwnd)
+}
+
+pub fn (mut s UtpSender) enable_delay_control() {
+	s.delay_ctl.enabled = true
+}
+
+pub fn (mut s UtpSender) on_delay_sample(measured_ms u64) UtpDelayDecision {
+	return s.delay_ctl.on_delay_sample(measured_ms)
+}
+
+// rtt_for_ack reads the send tick of the oldest packet covered by an ACK.
+// It must be called before on_ack removes that packet from inflight.
+pub fn (s &UtpSender) rtt_for_ack(ack_nr u16, now_tick u64) ?u64 {
+	for p in s.inflight {
+		if utp_seq_diff(p.seq_nr, ack_nr) <= 0 {
+			if now_tick < p.sent_tick {
+				return none
+			}
+			return now_tick - p.sent_tick
+		}
+	}
+	return none
 }
 
 pub fn (mut s UtpSender) on_send(seq_nr u16, payload []u8, tick u64) {
@@ -288,6 +320,34 @@ pub fn (s &UtpSender) due(tick u64) []UtpSentPacket {
 		}
 	}
 	return out
+}
+
+// next_timeout is the earliest absolute tick at which any outstanding packet
+// becomes due. No inflight packets means no deadline.
+pub fn (s &UtpSender) next_timeout() ?u64 {
+	if s.inflight.len == 0 {
+		return none
+	}
+	rto := s.effective_rto()
+	mut earliest := s.inflight[0].sent_tick + rto
+	for p in s.inflight {
+		at := p.sent_tick + rto
+		if at < earliest {
+			earliest = at
+		}
+	}
+	return earliest
+}
+
+// due_time is the pure timer calculation used by the pump: milliseconds
+// remaining until the next retransmission, zero when one is due now or when
+// nothing is outstanding.
+pub fn (s &UtpSender) due_time(now u64) u64 {
+	next := s.next_timeout() or { return 0 }
+	if now >= next {
+		return 0
+	}
+	return next - now
 }
 
 // on_timeout retransmits the oldest unacknowledged packet, halves ssthresh,
