@@ -165,6 +165,7 @@ pub fn new_manager(secret string, session_path string) &Manager {
 	opts['bt-prioritize-piece'] = ''
 	opts['bt-transport'] = 'tcp'
 	opts['bt-encryption'] = 'false'
+	opts['bt-tls-server-name'] = ''
 	opts['bt-save-metadata'] = ''
 	opts['bt-load-saved-metadata'] = ''
 	opts['dht-entry-point'] = ''

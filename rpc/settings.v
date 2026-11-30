@@ -28,6 +28,17 @@ pub fn (mut m Manager) configure_sandbox() {
 		max_path_depth:       policy.max_path_depth
 		output_root:          root
 	}
+	// An embedder that supplies a child binary moves swarm parsing out of this
+	// process. Without it only the size/path gates above are active, which is
+	// why FLUXDL_SANDBOX alone is not advertised as a process boundary.
+	child := os.getenv('FLUXDL_SANDBOX_CHILD')
+	if child != '' {
+		m.set_sandbox_runner(&sandbox.ProcessRunner{
+			executable:       child
+			max_output_bytes: sandbox.default_max_output_bytes
+			timeout_ms:       sandbox.default_timeout_ms
+		})
+	}
 }
 
 pub fn (mut m Manager) set_sandbox_runner(runner sandbox.Runner) {

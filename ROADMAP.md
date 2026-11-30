@@ -22,8 +22,10 @@ have caught it being wrong. The two columns that matter are **Proves** and
 M3 delivered the vpm package, the GitHub Page, cancellation tokens, a bounded
 queue, digit validation of untrusted numbers, constant-time token comparison,
 JSON-RPC notifications, session restore, readiness and a stall supervisor.
-Fluxget's Phase 1–4 suites have not been run against this server yet; that is
-the cut-over test in Fluxget's tree, not a claim made here.
+Fluxget's real live cut-over (`rpc/fluxdl_cutover_test.v`, `FLUXDL_BIN=<binary>`) has
+passed against this server: 2/2 green, including a complete HTTP download,
+mirroring, pause/resume/reorder, options, session save, purge and shutdown.
+Its pure `platform/contract_test.v` does not talk to an engine.
 
 ## Milestone 0 — the manager's brain ✅ DONE
 
@@ -70,10 +72,10 @@ furthest an incomplete engine can get is "runs the app's own contract", and
 getting there early means every milestone after it is measured by the app rather
 than by my own tests.
 
-**What "done" does not mean here:** Fluxget's `platform/contract_test.v` has not
-been run against this server in this repo. That is the cut-over test and it
-belongs in Fluxget's tree, where the fake is swapped for us. The list above is
-what makes that test possible, not a claim that it has passed.
+**Cut-over result:** Fluxget's `rpc/fluxdl_cutover_test.v` (the real live test,
+with `FLUXDL_BIN` swapping the fake for this engine) passed 2/2 against a real
+fluxdl daemon. `platform/contract_test.v` is a pure vails test and is not the
+engine cut-over. The list above is what made the live test possible.
 
 ## Milestone 3 — hardening and engine parity ✅ DONE
 
@@ -84,7 +86,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 243 tests across twenty-eight test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 301 tests across twenty-eight test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,7 +108,7 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 243 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 301 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
 | **Added later** | A minimal BEP 29 uTP channel (`-u`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
 | **Still absent** | Congestion control/retransmission in uTP, an incoming encrypted-connection path, and privacy-grade guarantees (MSE is obfuscation, not secrecy) |
@@ -138,9 +140,10 @@ Work that followed the original milestone list:
   parallel DHT lookups.
 - **Site** — a feature-focused GitHub Page replacing the milestone display.
 
-Still open outside this repo: Fluxget's cut-over test. Documented non-goals:
-uTP and BitTorrent protocol encryption; OS-level daemon restart belongs to
-Fluxget.
+Fluxget's live cut-over passed (see M2). Documented limits: uTP has no
+delay-based control or autonomous retransmit timer; MSE is obfuscation, not
+privacy; OS-level scheduling belongs to Fluxget though `guard/` offers opt-in
+restart rules.
 
 ## Milestone 7 — RPC completeness ✅ DONE
 

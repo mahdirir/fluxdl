@@ -1,6 +1,6 @@
 # V module API
 
-fluxdl is a V package with seventeen public modules. Install it with
+fluxdl is a V package with nineteen public modules. Install it with
 `v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
@@ -473,6 +473,37 @@ and a five-method allowlist (`addUri`, `tellStatus`, `tellActive`, `remove`,
 refusing non-loopback peers, Host and Origin, and redacting the token from
 errors. `serve` installs it through `rpc.serve_with_factory`.
 
+## guard — opt-in child supervision
+
+```v
+import mahdirir.fluxdl.guard
+```
+
+Pure restart policy (`backoff_ms`, `delay_ms`, `decide`, crash windows and
+probe health) plus a `Guard` that spawns a child with argv arrays. Tests never
+spawn: the clock and sleeper are injected.
+
+| Symbol | Purpose |
+|---|---|
+| `Policy`, `default_policy`, `State`, `decide` | bounded exponential backoff, jitter, crash threshold, probe-first decisions |
+| `child_args`, `new`, `supervise(clock, sleeper)` | no-shell argv validation and a caller-driven supervision loop |
+
+CLI: `fluxdl guard -- <child args>`.
+
+## plugins — capability-checked host seams
+
+```v
+import mahdirir.fluxdl.plugins
+```
+
+| Symbol | Purpose |
+|---|---|
+| `Capability`, `Manifest`, `Resolution`, `Challenge` | bounded payloads and declared capabilities |
+| `Hoster`, `CaptchaService`, `Registry` | host-supplied implementations registered with `add_hoster` / `add_service` |
+| `gate_manifest`, `gate_resolution`, `gate_challenge`, `gate_argv` | refuse shell, DRM circumvention and automated solving at registration and on result |
+
+No site-specific extractor, captcha solver or bypass ships with fluxdl.
+
 ## util — shared validators
 
 ```v
@@ -614,6 +645,10 @@ when its SHA1 equals the magnet's info hash.
 | `encode_nodes` / `decode_nodes`, `Dht.save/load` | persisted routing table; `dht-entry-point` seeds it |
 | `encode_lpd` / `parse_lpd` / `discover_lpd` | BEP 14 announce and brief local discovery |
 | `fetch_web_seed(url, meta, index, path) !i64` | BEP 19 ranged piece fetch with SHA1 check |
+| `utp_state` helpers | pure SACK, receive reassembly, cwnd/RTO simulation behind `UtpConn` |
+| `accept_encrypted`, `seed_encrypted` | inbound MSE/PE handshake and seeding over the encrypted stream |
+| `TlsWireConfig`, `handshake_tls` | opt-in certificate-verified TLS Wire (non-standard for BitTorrent) |
+| `ProcessRunner` (in `sandbox`) | real capped child-process Runner for untrusted swarm bytes |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!

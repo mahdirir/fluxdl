@@ -139,6 +139,7 @@ fn (m &Manager) torrent_config_locked(per map[string]string) torrent.ClientConfi
 		lpd:                 util.is_truthy(pick('bt-lpd'))
 		transport:           pick('bt-transport')
 		encryption:          pick('bt-encryption')
+		tls:                 torrent.TlsWireConfig{ server_name: pick('bt-tls-server-name') }
 	}
 }
 

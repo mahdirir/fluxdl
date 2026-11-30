@@ -1,6 +1,6 @@
 # fluxdl as a V package
 
-`fluxdl` is a V package with seventeen public modules and no third-party dependencies.
+`fluxdl` is a V package with nineteen public modules and no third-party dependencies.
 It builds with V 0.5.2.
 
 ## Install
@@ -55,6 +55,8 @@ component (`plan`, `link`, …), because V flattens module prefixes.
 | `sandbox` | `Policy`, `default_policy`, `Job`, `gate`, `dispatch`, `Runner` | pure capability checks before untrusted swarm bytes are decoded |
 | `scheduler` | `Category`, `Candidate`, `admit`, `order_by_priority` | category/priority/time-window rules (caller applies them) |
 | `handoff` | `build`, `Handler`, `is_allowed` | restricted loopback POST /handoff for browser handoff |
+| `guard` | `Policy`, `decide`, `child_args`, `Guard.supervise` | opt-in bounded child restarts |
+| `plugins` | `Registry`, `Hoster`, `CaptchaService`, `gate_*` | capability-checked hoster/captcha seams; no solvers or bypasses |
 
 `transfer.Fetcher` is the seam for callers that want to own the transport:
 implement `head` and `fetch`, then call `transfer.download` with your

@@ -9,6 +9,7 @@ module main
 
 import os
 import fluxdl.config
+import fluxdl.guard
 import fluxdl.handoff
 import fluxdl.link
 import fluxdl.metalink
@@ -21,6 +22,7 @@ import fluxdl.session
 import fluxdl.transfer
 import fluxdl.util
 import net.http
+import time
 
 fn usage() {
 	print('fluxdl ${rpc.version} - a download engine in pure V
@@ -39,13 +41,14 @@ fn usage() {
       Fetch a URL with N ranges, writing one file. Resumes from the bytes
       already on disk.
 
-  fluxdl torrent <path> [-d dir] [-u] [-e false|true|prefer]
+  fluxdl torrent <path> [-d dir] [-u | -t tls | -e false|true|prefer] [--tls-name name]
       Download a .torrent over HTTP trackers and the peer wire protocol.
-      -u uses minimal uTP; -e enables MSE/PE-style stream obfuscation.
+      -u uses uTP, -t tls opts into certificate-verified TLS, -e enables
+      MSE/PE-style stream obfuscation.
 
-  fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds]
+  fluxdl seed <path> [-d dir] [-p port] [-r ratio] [-t seconds] [-E]
       Serve a completed torrent to inbound peers, optionally until a seed ratio
-      or time limit is reached.
+      or time limit is reached. -E accepts MSE/PE-obfuscated peers only.
 
   fluxdl metalink <path>
       Print the files, URLs and hashes a Metalink document declares.
@@ -56,6 +59,10 @@ fn usage() {
   fluxdl --conf path --log path <command> ...
       Global flags: read aria2-style key=value options from a file and append
       daemon notices to a log. --input-file is an option inside the conf file.
+
+  fluxdl guard -- <child args>
+      Opt-in watchdog: restart the child with bounded backoff. OS scheduling
+      in production still belongs to Fluxget.
 
   fluxdl --version
 ')
@@ -105,6 +112,18 @@ fn gate_metainfo(raw []u8, policy sandbox.Policy) {
 		kind:   sandbox.kind_metainfo
 		input:  raw
 		policy: policy
+	}
+	child := os.getenv('FLUXDL_SANDBOX_CHILD')
+	if child != '' {
+		sandbox.dispatch(&sandbox.ProcessRunner{
+			executable:       child
+			max_output_bytes: sandbox.default_max_output_bytes
+			timeout_ms:       sandbox.default_timeout_ms
+		}, job) or {
+			eprintln('fluxdl: ${err.msg()}')
+			exit(1)
+		}
+		return
 	}
 	sandbox.gate(job) or {
 		eprintln('fluxdl: ${err.msg()}')
@@ -183,6 +202,7 @@ fn main() {
 		'torrent' { cmd_torrent(args[1..]) }
 		'seed' { cmd_seed(args[1..]) }
 		'serve' { cmd_serve(args[1..], conf_path, log_path) }
+		'guard' { cmd_guard(args[1..]) }
 		else {
 			usage()
 			exit(1)
@@ -357,6 +377,7 @@ fn cmd_seed(args []string) {
 	mut port := 6881
 	mut ratio := 0.0
 	mut seconds := 0
+	mut encrypted := false
 	mut i := 1
 	for i < args.len {
 		if args[i] == '-d' && i + 1 < args.len {
@@ -371,6 +392,8 @@ fn cmd_seed(args []string) {
 		} else if args[i] == '-t' && i + 1 < args.len {
 			i++
 			seconds = util.int_or(args[i], 0)
+		} else if args[i] == '-E' {
+			encrypted = true
 		}
 		i++
 	}
@@ -388,10 +411,17 @@ fn cmd_seed(args []string) {
 	if policy := sandbox_policy_for(dir) {
 		check_torrent_paths(meta, dir, policy)
 	}
-	println('seeding ${meta.name} on ${port}')
-	torrent.seed_with_limits(meta, dir, port, ratio, seconds) or {
-		eprintln('fluxdl: ${err.msg()}')
-		exit(1)
+	println('seeding ${meta.name} on ${port}${if encrypted { ' (encrypted)' } else { '' }}')
+	if encrypted {
+		torrent.seed_encrypted(meta, dir, port, ratio, seconds) or {
+			eprintln('fluxdl: ${err.msg()}')
+			exit(1)
+		}
+	} else {
+		torrent.seed_with_limits(meta, dir, port, ratio, seconds) or {
+			eprintln('fluxdl: ${err.msg()}')
+			exit(1)
+		}
 	}
 }
 
@@ -406,6 +436,7 @@ fn cmd_torrent(args []string) {
 	}
 	mut transport := 'tcp'
 	mut encryption := 'false'
+	mut tls_name := ''
 	mut i := 1
 	for i < args.len {
 		if args[i] == '-d' && i + 1 < args.len {
@@ -416,6 +447,12 @@ fn cmd_torrent(args []string) {
 		} else if args[i] == '-e' && i + 1 < args.len {
 			i++
 			encryption = args[i]
+		} else if args[i] == '-t' && i + 1 < args.len {
+			i++
+			transport = args[i]
+		} else if args[i] == '--tls-name' && i + 1 < args.len {
+			i++
+			tls_name = args[i]
 		}
 		i++
 	}
@@ -436,6 +473,7 @@ fn cmd_torrent(args []string) {
 	path := torrent.download_with_config(meta, dir, torrent.ClientConfig{
 		transport:  transport
 		encryption: encryption
+		tls:        torrent.TlsWireConfig{ server_name: tls_name }
 	}) or {
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
@@ -515,4 +553,28 @@ fn cmd_serve(args []string, conf_path string, log_path string) {
 	}
 	println('fluxdl ${rpc.version} listening on ${addr} (JSON-RPC POST /jsonrpc, handoff POST /handoff)')
 	rpc.serve_with_factory(addr, secret, session_path, no_torrent, read_global_conf(conf_path), log_path, make_dispatcher)
+}
+
+struct WallClock {}
+
+fn (c WallClock) unix_s() i64 {
+	return time.unix_now()
+}
+
+struct TimerSleeper {}
+
+fn (s TimerSleeper) sleep_ms(ms int) {
+	time.sleep(time.Duration(ms) * time.millisecond)
+}
+
+fn cmd_guard(args []string) {
+	child := guard.child_args(args) or {
+		eprintln('fluxdl: ${err.msg()}')
+		exit(1)
+	}
+	mut watchdog := guard.new(guard.default_policy(), child) or {
+		eprintln('fluxdl: ${err.msg()}')
+		exit(1)
+	}
+	exit(watchdog.supervise(WallClock{}, TimerSleeper{}))
 }

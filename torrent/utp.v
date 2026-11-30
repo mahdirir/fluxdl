@@ -1,14 +1,17 @@
-// utp.v - minimal BEP 29 uTP framing over UDP, usable as an alternative to
-// TCP for peer connections. All encode/decode helpers are pure; the only
-// socket code is behind dial_utp/UtpConn, which tests never call.
+// utp.v - BEP 29 uTP framing over UDP, usable as an alternative to TCP for
+// peer connections. All encode/decode helpers and the reliability state
+// machines (utp_state.v) are pure; the only socket code is behind
+// dial_utp/UtpConn, which tests never call.
 //
 // Scope of this implementation: the version 1 fixed header (20 bytes), the
-// linked extension chain, and a stop-and-wait ST_SYN/ST_STATE/ST_DATA channel.
-// It deliberately does NOT implement delay-based congestion control,
-// retransmission, reordering or selective ACKs. That makes it usable as a
-// lightweight control/data channel but not a drop-in replacement for libutp
-// under loss. See README/ROADMAP integration notes before enabling it by
-// default for swarm traffic.
+// linked extension chain, in-order reassembly with a bounded out-of-order
+// buffer, selective ACKs (extension type 1), retransmission on timeout with
+// exponential backoff, and a window-based congestion controller with slow
+// start and congestion avoidance. It is still not delay-based congestion
+// control, and a single datagram is capped at utp_default_mtu bytes, so it is
+// not a drop-in replacement for libutp for large piece blocks. See the
+// README/ROADMAP integration notes before enabling it by default for swarm
+// traffic.
 module torrent
 
 import crypto.rand
@@ -40,8 +43,10 @@ pub:
 	window_size    u32
 	seq_nr         u16
 	ack_nr         u16
-	extensions     []UtpExtension
 	payload        []u8
+pub mut:
+	// V 0.5.2 treats pub: fields as immutable; ACK builders need to append.
+	extensions []UtpExtension
 }
 
 fn utp_be16(data []u8) u16 {
@@ -181,16 +186,19 @@ pub fn new_utp_data(connection_id u16, seq_nr u16, ack_nr u16, window_size u32, 
 }
 
 // UtpConn is the socket half of the channel. Timestamps are left at zero:
-// they are only meaningful for congestion control, which this minimal
-// implementation does not do.
+// congestion control here is window-based (cwnd/ssthresh), not delay-based,
+// so no microsecond timestamp math is needed. recv() keeps the reassembly
+// state; send() records outstanding packets for the retransmission pump.
 pub struct UtpConn {
 mut:
-	socket  &net.UdpConn
-	send_id u16
-	recv_id u16
-	seq_nr  u16
-	ack_nr  u16
-	closed  bool
+	socket   &net.UdpConn
+	send_id  u16
+	recv_id  u16
+	seq_nr   u16
+	ack_nr   u16
+	closed   bool
+	receiver UtpReceiver
+	sender   UtpSender
 }
 
 // dial_utp performs the BEP 29 ST_SYN -> ST_STATE exchange. It is the only
@@ -212,45 +220,97 @@ pub fn dial_utp(peer Peer, timeout_ms int) !&UtpConn {
 		return error('torrent: uTP SYN got type ${reply.typ}')
 	}
 	return &UtpConn{
-		socket:  socket
+		socket:   socket
 		// The SYN carries recv_id; every packet we send afterwards uses
 		// recv_id + 1, while replies from the peer keep the original id.
-		send_id: recv_id + 1
-		recv_id: recv_id
-		seq_nr:  2
-		ack_nr:  reply.seq_nr
+		send_id:  recv_id + 1
+		recv_id:  recv_id
+		seq_nr:   2
+		ack_nr:   reply.seq_nr
+		receiver: new_utp_receiver(reply.seq_nr, utp_receive_buffer_limit)
+		// Our first data packet is seq 2, so seq 1 is the pre-send base.
+		sender:   new_utp_sender(utp_default_mtu, utp_default_rto_ticks, 1)
 	}
+}
+
+fn utp_now_ticks() u64 {
+	return u64(time.now().unix_milli())
+}
+
+// retransmit_due is driven from send()/recv() so no background timer or extra
+// goroutine is needed. It is the only path that consumes sender.on_timeout.
+fn (mut c UtpConn) retransmit_due() ! {
+	now := utp_now_ticks()
+	if c.sender.due(now).len == 0 {
+		return
+	}
+	for p in c.sender.on_timeout(now) {
+		packet := new_utp_data(c.send_id, p.seq_nr, c.ack_nr, u32(c.sender.cwnd), p.payload)
+		wire := encode_utp_packet(&packet) or { return err }
+		c.socket.write(wire) or { return err }
+	}
+}
+
+// send_ack advertises the cumulative ACK plus the selective ACK bitfield for
+// any packets still waiting in the receive buffer.
+fn (mut c UtpConn) send_ack() ! {
+	mut packet := new_utp_state(c.send_id, c.seq_nr, c.receiver.ack_nr, u32(c.receiver.remaining_bytes()))
+	if ext := c.receiver.sack_extension() {
+		packet.extensions << ext
+	}
+	wire := encode_utp_packet(&packet) or { return err }
+	c.socket.write(wire) or { return err }
 }
 
 pub fn (mut c UtpConn) send(payload []u8) ! {
 	if c.closed {
 		return error('torrent: uTP connection is closed')
 	}
-	if payload.len > 1400 {
+	if payload.len > utp_default_mtu {
 		return error('torrent: uTP payload ${payload.len} exceeds one datagram')
 	}
-	packet := new_utp_data(c.send_id, c.seq_nr, c.ack_nr, utp_default_window, payload)
+	c.retransmit_due() or { return err }
+	if !c.sender.can_send() {
+		return error('torrent: uTP congestion window is full')
+	}
+	packet := new_utp_data(c.send_id, c.seq_nr, c.receiver.ack_nr, u32(c.sender.cwnd), payload)
 	wire := encode_utp_packet(&packet) or { return err }
 	c.socket.write(wire) or { return err }
+	c.sender.on_send(c.seq_nr, payload, utp_now_ticks())
 	c.seq_nr++
+	c.ack_nr = c.receiver.ack_nr
 }
 
 pub fn (mut c UtpConn) recv() ![]u8 {
 	if c.closed {
 		return error('torrent: uTP connection is closed')
 	}
-	mut buf := []u8{len: 1500}
-	n, _ := c.socket.read(mut buf) or { return err }
-	packet := decode_utp_packet(buf[..n]) or { return err }
-	if packet.typ == utp_st_reset || packet.typ == utp_st_fin {
-		c.closed = true
-		return error('torrent: uTP peer closed the connection')
+	for {
+		if ready := c.receiver.pop_ready() {
+			return ready
+		}
+		c.retransmit_due() or { return err }
+		mut buf := []u8{len: 1500}
+		n, _ := c.socket.read(mut buf) or { return err }
+		packet := decode_utp_packet(buf[..n]) or { return err }
+		if packet.typ == utp_st_reset || packet.typ == utp_st_fin {
+			c.closed = true
+			return error('torrent: uTP peer closed the connection')
+		}
+		if packet.connection_id != c.recv_id {
+			return error('torrent: uTP packet from another connection')
+		}
+		if packet.typ == utp_st_state {
+			c.sender.on_ack(packet.ack_nr, utp_sack_bitfield(&packet))
+			continue
+		}
+		if packet.typ != utp_st_data {
+			continue
+		}
+		c.receiver.on_data(packet.seq_nr, packet.payload)
+		c.ack_nr = c.receiver.ack_nr
+		c.send_ack() or { return err }
 	}
-	if packet.connection_id != c.recv_id {
-		return error('torrent: uTP packet from another connection')
-	}
-	c.ack_nr = packet.seq_nr
-	return packet.payload.clone()
 }
 
 pub fn (mut c UtpConn) close() {

@@ -46,9 +46,15 @@ pub:
 	// "true" or "prefer" (encrypted first, TCP fallback).
 	transport  string
 	encryption string
+	// tls is opt-in and non-standard: both ends must agree. server_name gives
+	// certificate verification a stable identity for an IP-literal peer.
+	tls TlsWireConfig
 }
 
-fn connect_peer(peer Peer, info_hash []u8, peer_id string, transport string, encryption string) !&Conn {
+fn connect_peer(peer Peer, info_hash []u8, peer_id string, transport string, encryption string, tls TlsWireConfig) !&Conn {
+	if transport == 'tls' {
+		return handshake_tls(peer, info_hash, peer_id, tls)
+	}
 	if transport == 'utp' {
 		return handshake_utp(peer, info_hash, peer_id)
 	}
@@ -230,7 +236,7 @@ pub fn resolve_magnet(magnet &Torrent) !&Torrent {
 		return error('torrent: no peers from tracker or DHT for magnet')
 	}
 	for peer in peers {
-		mut conn := connect_peer(peer, magnet.info_hash_raw, peer_id, 'tcp', 'false') or { continue }
+		mut conn := connect_peer(peer, magnet.info_hash_raw, peer_id, 'tcp', 'false', TlsWireConfig{}) or { continue }
 		metadata := fetch_metadata(mut conn, magnet.info_hash_raw) or {
 			conn.close()
 			continue
@@ -354,7 +360,7 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		if conns.len >= limit {
 			break
 		}
-		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption) or { continue }
+		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption, conf.tls) or { continue }
 		conn.wait_until_unchoke() or {
 			conn.close()
 			continue
@@ -377,7 +383,7 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		if conns.len >= limit {
 			break
 		}
-		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption) or { continue }
+		mut conn := connect_peer(peer, meta.info_hash_raw, peer_id, conf.transport, conf.encryption, conf.tls) or { continue }
 		conn.wait_until_unchoke() or {
 			conn.close()
 			continue

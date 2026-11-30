@@ -119,8 +119,10 @@ See [RPC.md](RPC.md) for every method and its shape.
 Downloads a `.torrent` — or a magnet URI with `xt=urn:btih:...` — using HTTP
 trackers, DHT fallback, PEX and the peer wire protocol. Pieces are chosen
 rarest-first and verified against the SHA1 hashes in the metainfo. `-u` selects
-the minimal uTP channel; `-e` selects MSE/PE-style obfuscation (`prefer` falls
-back to TCP). Neither is a privacy or libutp-equivalent implementation.
+uTP (reordering, retransmission, SACK, window-based control but no delay-based
+control or autonomous retransmit timer); `-t tls` requires both ends to opt in
+to certificate-verified TLS with `--tls-name`; `-e` selects MSE/PE-style
+obfuscation (`prefer` falls back to TCP). MSE is not privacy.
 
 `FLUXDL_SANDBOX=1` enables the pure capability checks from `sandbox/` before
 parsing the torrent and before writing its file paths. The daemon accepts the
@@ -130,7 +132,14 @@ same switch; an embedder can supply a child-process `Runner` before serving.
 
 Serves a completed torrent to inbound peers over TCP. `-r` stops at that upload
 ratio and `-t` stops after that many seconds; either limit alone is enough.
-Seeding is opt-in; a download does not automatically become an upload.
+`-E` accepts only MSE/PE-obfuscated inbound peers. Seeding is opt-in; a download
+does not automatically become an upload.
+
+### `fluxdl guard -- <child args>`
+
+Opt-in watchdog: runs the child with `os.exec` array form (never a shell) and
+restarts it with exponentially bounded backoff, jitter and a crash threshold.
+Clock and sleeper are injected in tests; no timer runs under `v test`.
 
 ### `fluxdl metalink <path>`
 

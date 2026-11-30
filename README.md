@@ -42,7 +42,7 @@ fn main() {
 
 The public modules are `plan`, `link`, `session`, `transfer`, `rpc`, `util`,
 `config`, `checksum`, `metalink`, `media`, `ftp`, `sftp`, `transports`,
-`torrent`, `sandbox`, `scheduler` and `handoff`. See
+`torrent`, `sandbox`, `scheduler`, `handoff`, `guard` and `plugins`. See
 [docs/PACKAGE.md](docs/PACKAGE.md) for the API surface and publishing notes.
 
 ## Why a new engine
@@ -81,7 +81,8 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **HLS and DASH** | `.m3u8`/`.mpd` URLs fetch playlists and append TS or MP4 segments in order, with variant selection, bounded segments and `.srt` export. |
 | **Restricted browser handoff** | `POST /handoff` on the same loopback secret, with a five-method allowlist and sanitised URIs; no arbitrary RPC method reaches the manager. |
-| **Swarm capability boundary** | `FLUXDL_SANDBOX=1` enables pure size/path policy checks before a `.torrent` is parsed; an embedder can install a child-process Runner. |
+| **Swarm capability boundary** | `FLUXDL_SANDBOX=1` enables pure size/path checks before a `.torrent` is parsed; `FLUXDL_SANDBOX_CHILD=<binary>` installs a real child-process Runner with capped output. |
+| **Opt-in watchdog and plugin seams** | `fluxdl guard -- <child args>` restarts a supervised child with bounded backoff; `plugins/` is a capability-checked registry hosters/captcha services can implement. |
 | **Readiness and supervision** | `GET /health` plus a stall supervisor that restarts stuck downloads. |
 
 Fluxget compatibility is deliberate and documented: `getUris` reports one row
@@ -92,15 +93,17 @@ differences are in [the compatibility note](docs/compat/fluxget.md).
 
 Honest, because a list like this is the only thing that makes the list useful.
 
-- **Full uTP and privacy-grade torrent encryption.** The built-in uTP is a
-  minimal stop-and-wait channel (no congestion control or retransmission), and
-  MSE/PE-style encryption is obfuscation, not privacy; neither is a libutp or
-  threat-model replacement.
-- **The Fluxget cut-over test.** `platform/contract_test.v` lives in Fluxget and
-  has not been run against this server. A local network-free contract test
-  (`rpc/contract_test.v`) covers the same wire shapes here.
-- **External process management.** The daemon has a `/health` readiness check and
-  a stall supervisor; Fluxget still owns OS-level restart of the daemon itself.
+- **Some uTP and MSE features.** uTP now has reordering, retransmission, SACK
+  and window-based congestion control, but still has no delay-based control and
+  no autonomous retransmit timer; MSE is obfuscation, not privacy. Optional TLS
+  peers are certificate-verified but non-standard and both ends must opt in.
+- **Fluxget's `platform/contract_test.v`.** That pure test does not talk to an
+  engine. Fluxget's real live test, `rpc/fluxdl_cutover_test.v`, has passed
+  against this server (`FLUXDL_BIN=<binary>`, 2/2 green); local wire shapes are
+  also covered offline by `rpc/contract_test.v`.
+- **External process management by default.** The daemon has `/health` and a
+  stall supervisor; Opt-in `fluxdl guard` supplies restart/backoff rules, but
+  Fluxget still owns scheduling in production.
 
 ## Install and use
 
@@ -164,7 +167,7 @@ interesting bugs are found without a network.
 ## Testing
 
 ```powershell
-v test .                  # 243 tests across twenty-eight test files
+v test .                  # 301 tests across thirty-four test files
 v fmt -w .                # v fmt is law
 ```
 

@@ -39,6 +39,9 @@ Its state model is the same three rows Fluxget already polls: `tellActive`,
 `tellWaiting`, `tellStopped`. Every numeric field stays a string on the wire,
 including inside `system.multicall`.
 
-Two deliberate non-goals remain, and no option or endpoint pretends otherwise:
-hoster/captcha plugins and DRM circumvention. Video-site extraction belongs to
-yt-dlp-style tools; fluxdl is the downloader they hand a finished URL to.
+Host-supplied hoster and captcha-service implementations can be registered
+through the `plugins` module, with shell use, DRM circumvention and automated
+captcha solving refused at registration and again on every result. No such
+implementation ships with fluxdl: video-site extraction belongs to
+yt-dlp-style tools, and a human or an external service must solve a captcha.
+fluxdl is the downloader they hand a finished URL to.
