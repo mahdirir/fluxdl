@@ -93,11 +93,12 @@ differences are in [the compatibility note](docs/compat/fluxget.md).
 
 Honest, because a list like this is the only thing that makes the list useful.
 
-- **Full protocol interoperability is limited.** uTP has reordering, SACK,
-  retransmission and both window- and delay-based control, but the zero-timestamp
-  path uses a deterministic half-RTT proxy and the LEDBAT decrease is not
-  RFC-6817 rate-limited. MSE obfuscation is not privacy; authenticated AES-GCM
-  MSE and TLS are non-standard and both ends must run the same code.
+- **Full protocol interoperability is limited.** uTP runs on vlib `net.utp`
+  (BEP 29 reordering, SACK, retransmission, window- and delay-based control),
+  but upstream states third-party interoperability and congestion fairness on
+  real links have not been validated: loopback checks pass, stock-client
+  swarms are the open question. MSE obfuscation is not privacy; authenticated
+  AES-GCM MSE and TLS are non-standard and both ends must run the same code.
 - **Fluxget's `platform/contract_test.v`.** That pure test does not talk to an
   engine. Fluxget's real live test, `rpc/fluxdl_cutover_test.v`, has passed
   against this server (`FLUXDL_BIN=<binary>`, 2/2 green); local wire shapes are
@@ -111,7 +112,7 @@ Honest, because a list like this is the only thing that makes the list useful.
 ```powershell
 git clone https://github.com/mahdirir/fluxdl.git
 cd fluxdl
-v build -o fluxdl.exe .          # V 0.5.2
+v build -o fluxdl.exe .          # V master at/past 63d79ad (needs vlib net.utp)
 
 # See what a 100 MiB download would fetch in eight ranges:
 ./fluxdl.exe plan https://example.com/big.bin 104857600 8

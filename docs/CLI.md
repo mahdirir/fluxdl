@@ -119,8 +119,8 @@ See [RPC.md](RPC.md) for every method and its shape.
 Downloads a `.torrent` — or a magnet URI with `xt=urn:btih:...` — using HTTP
 trackers, DHT fallback, PEX and the peer wire protocol. Pieces are chosen
 rarest-first and verified against the SHA1 hashes in the metainfo. `-u` selects
-uTP (reordering, retransmission, SACK, window-based control but no delay-based
-control or autonomous retransmit timer); `-t tls` requires both ends to opt in
+uTP over vlib `net.utp` (reordering, retransmission, SACK, window- and
+delay-based control); `-t tls` requires both ends to opt in
 to certificate-verified TLS with `--tls-name` (`-t tls-prefer` falls back to
 MSE/TCP); `-e` selects MSE/PE-style obfuscation, and `-e secure` uses
 authenticated AES-GCM MSE. The secure and TLS transports are non-standard:

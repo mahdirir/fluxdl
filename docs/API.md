@@ -645,7 +645,7 @@ when its SHA1 equals the magnet's info hash.
 | `encode_nodes` / `decode_nodes`, `Dht.save/load` | persisted routing table; `dht-entry-point` seeds it |
 | `encode_lpd` / `parse_lpd` / `discover_lpd` | BEP 14 announce and brief local discovery |
 | `fetch_web_seed(url, meta, index, path) !i64` | BEP 19 ranged piece fetch with SHA1 check |
-| `utp_state` helpers | pure SACK, receive reassembly, cwnd/RTO simulation behind `UtpConn` |
+| `handshake_utp` | BEP 29 handshake over the `net.utp` adapter (`torrent/utp_adapter.v` owns the UDP socket, monotonic clock and timer pump) |
 | `accept_encrypted`, `seed_encrypted` | inbound MSE/PE handshake and seeding over the encrypted stream |
 | `TlsWireConfig`, `handshake_tls` | opt-in certificate-verified TLS Wire (non-standard for BitTorrent) |
 | `ProcessRunner`, `run_child` (in `sandbox`) | real capped child-process Runner and the built-in canonical re-encoder |

@@ -110,8 +110,8 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
 | **Proves** | 367 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
-| **Added later** | A minimal BEP 29 uTP channel (`-u`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
-| **Still absent** | True one-way-delay measurement when peers send no timestamps, RFC-6817 decrease rate limiting, and interoperability with stock MSE/TLS peers (our authenticated MSE and TLS are opt-in protocols) |
+| **Added later** | A BEP 29 uTP channel (`-u`, now on vlib `net.utp` behind a socket adapter in `torrent/utp_adapter.v`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
+| **Still absent** | Interoperability with stock peers for the non-standard transports (our authenticated MSE and TLS are opt-in protocols both ends must share), and validated third-party uTP interoperability/fairness (`net.utp` states both unvalidated) |
 
 **Security note:** this client still parses swarm data in the same process as
 the user's files. The new `sandbox/` module supplies the pure capability checks
@@ -140,10 +140,10 @@ Work that followed the original milestone list:
   parallel DHT lookups.
 - **Site** — a feature-focused GitHub Page replacing the milestone display.
 
-Fluxget's live cut-over passed (see M2). Documented limits: uTP has no
-delay-based control or autonomous retransmit timer; MSE is obfuscation, not
-privacy; OS-level scheduling belongs to Fluxget though `guard/` offers opt-in
-restart rules.
+Fluxget's live cut-over passed (see M2). Documented limits: uTP third-party
+interoperability and congestion fairness are unvalidated upstream (`net.utp`
+scope statement); MSE is obfuscation, not privacy; OS-level scheduling
+belongs to Fluxget though `guard/` offers opt-in restart rules.
 
 ## Milestone 7 — RPC completeness ✅ DONE
 

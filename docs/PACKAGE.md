@@ -84,6 +84,7 @@ vpm, not by the module name.
 
 It is a library and a CLI, not an OS-level service manager. Fluxget still owns
 process restart and deployment; HTTP readiness is exposed via
-`GET /health`. uTP and BitTorrent protocol encryption are non-goals. The
+`GET /health`. Inbound uTP seeding is a non-goal (seeding is TCP-only);
+outbound `-u` runs on vlib `net.utp`. The
 Fluxget cut-over test lives in Fluxget's repository.
 See [ROADMAP.md](../ROADMAP.md) for scope history.

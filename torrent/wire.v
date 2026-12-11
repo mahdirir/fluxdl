@@ -1,35 +1,24 @@
 // wire.v - adapters that let uTP and encrypted streams use the same BitTorrent
-// handshake and message loop as TCP. No socket is opened here: the transports
-// are created by the client behind an explicit option.
+// handshake and message loop as TCP. The transports are created by the client
+// behind an explicit option; the uTP socket and its pump live in
+// utp_adapter.v.
 module torrent
 
 struct UtpWire {
 mut:
-	conn    &UtpConn
-	pending []u8
+	sock &UtpSocket
 }
 
 fn (mut w UtpWire) read(mut buf []u8) !int {
-	if w.pending.len == 0 {
-		w.pending = w.conn.recv() or { return error('torrent: uTP read failed') }
-		if w.pending.len == 0 {
-			return 0
-		}
-	}
-	n := if buf.len < w.pending.len { buf.len } else { w.pending.len }
-	for i := 0; i < n; i++ {
-		buf[i] = w.pending[i]
-	}
-	w.pending = w.pending[n..]
-	return n
+	return w.sock.read_bytes(mut buf)
 }
 
 fn (mut w UtpWire) write(data []u8) ! {
-	w.conn.send(data)!
+	w.sock.write_bytes(data)!
 }
 
 fn (mut w UtpWire) close() {
-	w.conn.close()
+	w.sock.close_conn()
 }
 
 struct MseWire {
@@ -88,17 +77,15 @@ fn handshake_over(info_hash []u8, peer_id string, mut wire Wire) !&Conn {
 }
 
 // handshake_utp opens a BEP 29 stream and completes the BitTorrent handshake
-// over it. It is opt-in; TCP remains the default.
+// over it. It is opt-in; TCP remains the default. Delay-based control and
+// retransmission are inseparable from net.utp itself; the adapter in
+// utp_adapter.v drives its timer from the blocking Wire calls, so no
+// background goroutine is required.
 pub fn handshake_utp(peer Peer, info_hash []u8, peer_id string) !&Conn {
-	mut conn := dial_utp(peer, 10000) or {
+	mut sock := dial_utp_socket(peer, 10000) or {
 		return error('torrent: uTP dial failed: ${err.msg()}')
 	}
-	// Delay-based control and the autonomous retransmit pump are opt-in. Enable
-	// both here so the uTP path uses the features this tree ships; the pump is
-	// driven from recv()/send(), so no background goroutine is required.
-	conn.enable_delay_control()
-	conn.enable_auto_retransmit()
-	return handshake_over(info_hash, peer_id, mut &UtpWire{ conn: conn })
+	return handshake_over(info_hash, peer_id, mut &UtpWire{ sock: sock })
 }
 
 // handshake_encrypted opens an MSE/PE-obfuscated stream, then completes the
