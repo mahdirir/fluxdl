@@ -1,7 +1,7 @@
 # fluxdl
 
 [![docs](https://img.shields.io/badge/docs-fluxdl.dev-blue)](https://mahdirir.github.io/fluxdl/)
-[![V 0.5.2](https://img.shields.io/badge/V-0.5.2-7f8caa.svg)](https://vlang.io)
+[![V 0.5.3-dev](https://img.shields.io/badge/V-0.5.3--dev-7f8caa.svg)](https://vlang.io)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **fluxdl** is a download engine built from scratch in pure V, designed for speed
@@ -112,7 +112,7 @@ Honest, because a list like this is the only thing that makes the list useful.
 ```powershell
 git clone https://github.com/mahdirir/fluxdl.git
 cd fluxdl
-v build -o fluxdl.exe .          # V master at/past 63d79ad (needs vlib net.utp)
+v build -o fluxdl.exe .          # V 0.5.3-dev master at/past 63d79ad (released 0.5.3 predates net.utp)
 
 # See what a 100 MiB download would fetch in eight ranges:
 ./fluxdl.exe plan https://example.com/big.bin 104857600 8
@@ -173,7 +173,8 @@ v test .                  # 367 tests across forty test files
 v fmt -w .                # v fmt is law
 ```
 
-V 0.5.2 is required. Tests are network-free. Network paths live behind the
+V 0.5.3-dev is required — master at/past `63d79ad`; released V 0.5.3 predates
+`net.utp`. Tests are network-free. Network paths live behind the
 `download`, `serve`, `torrent` and `seed` commands and the FTP/SFTP/BitTorrent
 modules; they are exercised by hand or by Fluxget's contract suite, not by
 `v test`.

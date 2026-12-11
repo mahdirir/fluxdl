@@ -3,7 +3,7 @@
 `fluxdl` is a single binary with two kinds of commands: pure ones that inspect
 the engine's decisions, and live ones that touch the network.
 
-Build with V 0.5.2:
+Build with V 0.5.3-dev (master at/past `63d79ad` — released 0.5.3 predates `net.utp`):
 
 ```powershell
 v build -o fluxdl.exe .

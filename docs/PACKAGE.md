@@ -1,7 +1,7 @@
 # fluxdl as a V package
 
 `fluxdl` is a V package with nineteen public modules and no third-party dependencies.
-It builds with V 0.5.2.
+It builds with V 0.5.3-dev (master at/past `63d79ad`).
 
 ## Install
 
