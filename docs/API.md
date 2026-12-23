@@ -705,7 +705,7 @@ real definition of done; the wire quirks are recorded in
 
 | Symbol | Purpose |
 |---|---|
-| `version` | `'0.4.0'` — reported by `getVersion`; keep in sync with `v.mod` |
+| `version` | `'0.5.0'` — reported by `getVersion`; keep in sync with `v.mod` |
 | `Download` | one queue row: `gid`, `uri`, `uris`, `status`, `total`, `completed`, `path`, `dir`, `out`, `options`, `error_code`, `error_message`, `active_uri` |
 | `Manager` | the queue, settings, caches and worker state (mutex-guarded) |
 | `new_manager(secret, session_path) &Manager` | empty queue with aria2-like defaults |

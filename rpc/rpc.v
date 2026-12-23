@@ -17,7 +17,7 @@ import os
 import sync
 import time
 
-pub const version = '0.4.0'
+pub const version = '0.5.0'
 
 // max_downloads bounds the live queue, the same ceiling the session reader uses.
 const max_downloads = 10000
