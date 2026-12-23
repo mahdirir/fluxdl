@@ -65,9 +65,9 @@ someone has a spare network.
    offset is discarded — without `Range` there is no way to ask for the tail.
 3. **Create once.** The output file is created and sized before any worker
    starts. Workers then open it with `r+b` and seek to their own offset.
-4. **Fetch concurrently.** One `http.Downloader` per segment writes chunks at
-   its offset. Results come back over a channel; a failed segment fails the
-   whole download.
+4. **Fetch concurrently.** Each worker writes its segment at its own offset.
+   Workers signal completion over a channel and write bytes into preallocated
+   result slots; a failed segment fails the whole download.
 5. **Account.** Only the collecting loop updates the progress counter, so no
    mutex is needed for it.
 
@@ -105,8 +105,9 @@ Three details keep the hot paths cheap:
   version-keyed pattern (5,000 stat calls: 265 ms to 46 ms).
 - A one-segment transfer skips the goroutine and wait group entirely; the
   benchmark for 5,000 small downloads went from 2.52 s to 0.16 s. Multi-segment
-  transfers write into preallocated result slots instead of a channel (5,000
-  four-segment transfers: 1.92 s to 1.62 s). Output files are only ever shrunk
+  transfers write bytes into preallocated result slots and use a channel only
+  for completion signals (5,000 four-segment transfers: 1.92 s to 1.62 s).
+  Output files are only ever shrunk
   when stale, never padded with zeros, so a failed transfer cannot leave a
   full-size file that looks complete.
 

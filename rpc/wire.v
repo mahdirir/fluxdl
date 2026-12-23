@@ -1,6 +1,8 @@
 module rpc
 
+import fluxdl.config
 import fluxdl.metalink
+import fluxdl.sandbox
 import fluxdl.session
 import fluxdl.torrent
 import fluxdl.transfer
@@ -9,6 +11,28 @@ import encoding.base64
 import json2
 import os
 import strings
+
+fn option_with_global(m &Manager, per map[string]string, key string) string {
+	if key in per && per[key] != '' {
+		return per[key]
+	}
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	return m.options[key]
+}
+
+fn split_option(raw string) []string {
+	mut out := []string{}
+	for part in raw.split(',') {
+		value := part.trim_space()
+		if value != '' {
+			out << value
+		}
+	}
+	return out
+}
 
 // ---- the wire ------------------------------------------------------------
 
@@ -175,7 +199,30 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			if p.len > 1 {
 				opts = string_map(p[1])
 			}
-			gid := m.add(uris, opts) or {
+			// Parameterised URIs are expanded before they reach the queue:
+			// one bad brace must not become a request for a literal `{`.
+			mut expanded := []string{}
+			for u in uris {
+				for concrete in config.expand_uri(u) {
+					expanded << concrete
+				}
+			}
+			if opts['force-sequential'] == '' {
+				m.mu.lock()
+				opts['force-sequential'] = m.options['force-sequential']
+				m.mu.unlock()
+			}
+			if util.is_truthy(opts['force-sequential']) {
+				mut first_gid := ''
+				for u in expanded {
+					gid := m.add([u], opts) or { return '""', -32000, err.msg() }
+					if first_gid == '' {
+						first_gid = gid
+					}
+				}
+				return json2.encode(first_gid), 0, ''
+			}
+			gid := m.add(expanded, opts) or {
 				return '""', -32000, err.msg()
 			}
 			return json2.encode(gid), 0, ''
@@ -239,48 +286,90 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 		'aria2.pause', 'aria2.unpause', 'aria2.forcePause' {
 			gid := any_str(field_from(p, 0))
 			m.mu.lock()
-			defer {
-				m.mu.unlock()
-			}
 			if gid !in m.downloads {
+				m.mu.unlock()
 				return 'null', -32000, 'GID not found'
 			}
 			mut d := m.downloads[gid]
-			d.status = if method in ['aria2.pause', 'aria2.forcePause'] {
-				'paused'
-			} else {
-				'active'
+			pausing := method == 'aria2.pause' || method == 'aria2.forcePause'
+			mut restart := false
+			if pausing {
+				d.status = 'paused'
+				if gid in m.cancels {
+					mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+					cancel.stop()
+				}
+			} else if d.status == 'paused' || d.status == 'waiting' {
+				// Pause stopped the worker's token; a restart needs a fresh
+				// one. Without a free slot the row waits for the supervisor
+				// instead of starting over the cap.
+				mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+				if cancel.is_stopped() {
+					m.cancels[gid] = transfer.new_cancel()
+				}
+				if m.active_count_locked() < m.max_concurrent_locked() {
+					d.status = 'active'
+					restart = true
+				} else {
+					d.status = 'waiting'
+				}
 			}
 			d.version++
 			m.queue_version++
 			m.downloads[gid] = d
-			if d.status == 'paused' && gid in m.cancels {
-				(m.cancels[gid] or { transfer.new_cancel() }).stop()
+			m.mu.unlock()
+			if restart && m.auto_start {
+				go m.run(gid)
 			}
 			return json2.encode(gid), 0, ''
 		}
 		'aria2.pauseAll', 'aria2.unpauseAll', 'aria2.forcePauseAll' {
 			m.mu.lock()
-			defer {
-				m.mu.unlock()
-			}
-			new_status := if method == 'aria2.pauseAll' || method == 'aria2.forcePauseAll' {
-				'paused'
+			pausing := method == 'aria2.pauseAll' || method == 'aria2.forcePauseAll'
+			mut to_start := []string{}
+			if pausing {
+				for gid in m.order {
+					mut d := m.downloads[gid]
+					if d.status in ['active', 'waiting', 'paused'] {
+						d.status = 'paused'
+						d.version++
+						m.downloads[gid] = d
+						if gid in m.cancels {
+							mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+							cancel.stop()
+						}
+					}
+				}
 			} else {
-				'active'
-			}
-			for gid in m.order {
-				mut d := m.downloads[gid]
-				if d.status in ['active', 'paused'] {
-					d.status = new_status
+				mut slots := m.active_count_locked()
+				cap := m.max_concurrent_locked()
+				for gid in m.order {
+					mut d := m.downloads[gid]
+					if d.status != 'paused' {
+						continue
+					}
+					mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+					if cancel.is_stopped() {
+						m.cancels[gid] = transfer.new_cancel()
+					}
+					if slots < cap {
+						slots++
+						d.status = 'active'
+						to_start << gid
+					} else {
+						d.status = 'waiting'
+					}
 					d.version++
 					m.downloads[gid] = d
-					if new_status == 'paused' && gid in m.cancels {
-						(m.cancels[gid] or { transfer.new_cancel() }).stop()
-					}
 				}
 			}
 			m.queue_version++
+			m.mu.unlock()
+			if m.auto_start {
+				for gid in to_start {
+					go m.run(gid)
+				}
+			}
 			return '"OK"', 0, ''
 		}
 		'aria2.remove', 'aria2.forceRemove', 'aria2.removeDownloadResult' {
@@ -305,6 +394,8 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 				m.downloads.delete(gid)
 				m.status_cache.delete(gid)
 				m.cancels.delete(gid)
+				m.live.delete(gid)
+				m.logs.delete(gid)
 			}
 			return json2.encode(gid), 0, ''
 		}
@@ -339,7 +430,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 					'index':           '1'
 					'path':            d.path
 					'length':          d.total.str()
-					'completedLength': d.completed.str()
+					'completedLength': m.completed_now(gid).str()
 					'selected':        'true'
 					'uris':            json2.Any([]json2.Any{})
 				})
@@ -477,8 +568,22 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			if m.no_torrent {
 				return 'null', -32000, 'torrent support is disabled'
 			}
-			raw := torrent_bytes(any_str(field_from(p, 0))) or {
+			mut raw := torrent_bytes(any_str(field_from(p, 0))) or {
 				return 'null', -32000, err.msg()
+			}
+			if m.sandbox_active() {
+				job := sandbox.Job{
+					kind:   sandbox.kind_metainfo
+					input:  raw
+					policy: m.sandbox_policy
+				}
+				if runner := m.sandbox_runner {
+					raw = sandbox.dispatch(runner, job) or {
+						return 'null', -32000, err.msg()
+					}
+				} else {
+					sandbox.gate(job) or { return 'null', -32000, err.msg() }
+				}
 			}
 			meta := torrent.parse(raw) or {
 				return 'null', -32000, err.msg()
@@ -514,8 +619,30 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 			raw := os.read_file(path) or {
 				return 'null', -32000, 'cannot read metalink: ${err.msg()}'
 			}
-			files := metalink.parse(raw) or {
+			mut call_opts := map[string]string{}
+			if p.len > 1 {
+				call_opts = string_map(p[1])
+			}
+			doc := metalink.parse_document(raw) or {
 				return 'null', -32000, err.msg()
+			}
+			mut prefs := metalink.Preferences{
+				location: split_option(option_with_global(m, call_opts, 'metalink-location'))
+				language: split_option(option_with_global(m, call_opts, 'metalink-language'))
+				protocol: split_option(option_with_global(m, call_opts, 'metalink-protocol'))
+				os:       split_option(option_with_global(m, call_opts, 'metalink-os'))
+			}
+			files := metalink.with_base_uri(metalink.filter(doc.files, prefs),
+				option_with_global(m, call_opts, 'metalink-base-uri'))
+			if doc.signature != '' {
+				sig_path := option_with_global(m, call_opts, 'metalink-sig-path')
+				if sig_path != '' {
+					os.write_file(sig_path, doc.signature) or {}
+				}
+			}
+			if option_with_global(m, call_opts, 'follow-metalink') == 'mem' {
+				gid := m.store_metalink(files) or { return 'null', -32000, err.msg() }
+				return json2.encode(gid), 0, ''
 			}
 			mut gids := []json2.Any{}
 			for file in files {
@@ -529,6 +656,17 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 					}
 				}
 				gid := m.add(file.urls, opts) or { continue }
+				mut checks := []transfer.ChunkCheck{}
+				for chunk in file.chunks {
+					checks << transfer.ChunkCheck{
+						algo:   chunk.algo
+						digest: chunk.digest
+						length: chunk.length
+					}
+				}
+				if checks.len > 0 {
+					m.set_chunk_checks(gid, checks)
+				}
 				gids << json2.Any(gid)
 			}
 			return json2.encode(gids), 0, ''

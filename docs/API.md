@@ -1,6 +1,6 @@
 # V module API
 
-fluxdl is a V package with twelve public modules. Install it with
+fluxdl is a V package with nineteen public modules. Install it with
 `v install mahdirir.fluxdl` and import any module by its last path component:
 
 ```v
@@ -16,7 +16,7 @@ short prefix `fluxdl.*`. See [PACKAGE.md](PACKAGE.md) for installation details.
 - Fallible functions return `!T`. The error strings below are quoted exactly as
   the code produces them, with the `module: ` prefix intact, so a caller can
   match on them.
-- Pure modules (`plan`, `link`, `session`, `util`, `checksum`, `metalink`) never
+- Pure modules (`plan`, `link`, `session`, `util`, `config`, `checksum`, `metalink`, `media`, `sandbox`, `scheduler`, `handoff` parsers) never
   touch the network. Anything that does is behind `transfer`, `ftp`, `sftp`,
   `torrent` or `rpc`, and `v test` never opens a socket.
 - An empty plan, an empty queue and an empty peer list are normal values, not
@@ -37,6 +37,12 @@ Pure functions, no sockets.
 | `resume_plan(length, connections, min_segment, done i64) []Segment` | same, minus a completed prefix; overshoot returns an empty plan |
 | `s.range_header() string` | `bytes=first-last` |
 | `s.len() i64`, `s.covers(pos i64) bool`, `total_len(segs []Segment) i64` | range helpers |
+| `connection_count(length i64, split, max_per_server int, min_segment i64) int` | resolves the three connection options into one bounded count |
+| `pieces(length, done i64, connections int, min_segment i64, per_connection int) []Segment` | non-overlapping fine-grained ranges for adaptive scheduling |
+| `rebalance(segs []Segment, finished []bool, max_connections int, min_segment i64) []Segment` | splits the largest queued range when more slots are free than ranges |
+| `stream_order(count int, selector string, seed i64) []int` | `inorder`, seeded `random` or `geom` preview order over piece indices |
+| `ServerStat` / `encode_server_stats` / `decode_server_stats` | persisted mirror feedback: successes, failures, bytes, round trip |
+| `choose_uri(uris, stats, selector, used) string` | next unused mirror by `inorder`, `feedback` or `adaptive` |
 
 ```v
 for seg in plan.plan(1048576, 4, 0) {
@@ -62,6 +68,26 @@ plan — an overshoot is a stale control file, not a panic.
 
 `Segment.len()` returns 0 when `last` is before `first`, so a bug is visible
 where it happens. `covers` is inclusive at both ends, like the header.
+
+## config — pure text formats
+
+```v
+import mahdirir.fluxdl.config
+```
+
+| Function | What it does |
+|---|---|
+| `parse_conf(raw string) map[string]string` | aria2-style `key=value` lines; `#`/`;` comments and `=` inside values are handled |
+| `parse_input(raw string) []Entry` | input-file lines into `Entry{uri, options}`; a bad line costs one entry |
+| `expand_uri(raw string) []string` | `{a,b}`, `{1..5}` and `[1-5]` expansion, capped at 1024 results |
+| `parse_netrc(raw string) map[string]Auth` | `machine`/`default` login/password pairs |
+| `netrc_for(creds, host) ?Auth` | exact host, else the `default` entry |
+| `parse_mozilla_cookies(raw string) []Cookie` / `encode_mozilla_cookies([]Cookie) string` | Netscape cookie file round trip, including `#HttpOnly_` |
+| `throttle_ns(bytes, limit i64) i64` | nanoseconds a writer should wait at `limit` bytes/sec; `0` when unlimited |
+
+None of these functions opens a file or a socket. `rpc` reads the paths and
+passes in the bytes; `transfer.HttpFetcher` exposes `load_cookies(path) !int`
+and `save_cookies(path) !int` around the same parser.
 
 ## link — addresses and filenames
 
@@ -164,8 +190,11 @@ socket; the wire lives behind the `Fetcher` interface.
 | `Options` | `{ connections, min_segment, cancel &Cancel }` per-download knobs |
 | `Cancel`, `new_cancel()` | shared stop flag; `stop()`, `is_stopped()` |
 | `Progress` | `{ value }` byte counter; `add(n)` |
+| `LiveProgress`, `new_live_progress()` | atomic byte counter for a UI thread; `add(n)`, `get()` |
 | `HttpFetcher`, `new_http_fetcher()` | HTTP(S) transport with cookies and robots rules |
 | `HttpState` | cookie jar and robots cache shared by one fetcher's downloads |
+| `FetcherConf` | headers, auth, proxy (`http://` or `socks5://`), timeouts, speed limit, disk cache and mutual-TLS paths |
+| `HttpFetcher.load_cookies` / `save_cookies` | Mozilla-format jar round trip |
 | `download(...)`, `download_with_meta(...)` | plan, fetch concurrently, account for bytes |
 
 ```v
@@ -207,6 +236,21 @@ call** wrote, not the file size — add the resume offset for completed bytes.
 `Cancel` is a lock-free stop flag checked between segments; pause and remove
 call `stop()`. `Progress.value` is written only by the collecting loop, so no
 lock is needed, and the CLI and the daemon print the same number.
+
+`LiveProgress` is the counter for a caller that reads while the transfer runs:
+an atomic `i64` with `add`/`get`, heap-declared because worker and UI share it.
+Two sinks feed it, and a caller sets exactly one of them:
+
+- `FetcherConf.live_progress` on an `HttpFetcher` receives every body chunk as
+  it is written (the smooth path). A fetcher is shared by concurrent downloads,
+  so per-download progress needs one fetcher per download.
+- `transfer.Options.live_progress` receives finished segment bytes for
+  transports that do not report chunks themselves.
+
+Setting both to the same object double-counts every byte. `MediaFetcher` has
+its own `live_progress` and `cancel` fields (per appended segment, between
+segments), and `torrent.ClientConfig` has `live_progress` (per verified piece)
+and `cancel` (between pieces).
 
 ### `HttpFetcher` — the HTTP transport
 
@@ -352,14 +396,18 @@ algorithm by length (32 → md5, 40 → sha1, 64 → sha256); any other length i
 import mahdirir.fluxdl.metalink
 ```
 
-The useful subset of a Metalink 4 document: files, their URLs and their
-hashes. A Metalink is untrusted input, so unknown elements are ignored and
-empty fields are skipped rather than trusted as filenames.
+The useful subset of Metalink 3 and 4 documents: files, URLs, hashes, chunk
+hashes and preference tags. A Metalink is untrusted input, so unknown elements
+are ignored and empty fields are skipped rather than trusted as filenames.
 
 | Symbol | Purpose |
 |---|---|
-| `MetalinkFile` | `{ name, urls []string, hashes map[string]string }` |
+| `MetalinkFile` | `{ name, urls, hashes, chunks, location, language, protocol, os, signature }` |
 | `parse(raw string) ![]MetalinkFile` | files declared in the document |
+| `parse_document(raw string) !Document` | also keeps `version` and the detached signature |
+| `filter(files, Preferences) []MetalinkFile` | keeps files matching location/language/protocol/os tags |
+| `with_base_uri(files, base string) []MetalinkFile` | resolves relative file URLs |
+| `check_chunks(chunks, data) !bool` | verifies declared chunk hashes before completion |
 
 ```v
 for f in metalink.parse(raw)! {
@@ -373,6 +421,104 @@ Only `<file>` entries with a non-empty `name` attribute **and** at least one
 non-empty `<url>` are returned. Hash elements are keyed by their `type`
 attribute, defaulting to `sha256` when absent — the RPC layer prefers sha256,
 then sha1, then md5 when it turns a Metalink into downloads.
+
+## media — HLS and DASH
+
+```v
+import mahdirir.fluxdl.media
+```
+
+The parsers are pure; `MediaFetcher` is the network implementation behind a
+`.m3u8`/`.mpd` URL in `transports.Registry`.
+
+| Symbol | Purpose |
+|---|---|
+| `parse_m3u8(raw string) !HlsPlaylist` | master variants or media segments, in document order |
+| `parse_mpd(raw string) ![]DashRepresentation` | representations, segment template, derived segment count |
+| `select_variant(variants, Preferences) ?Variant` | largest variant within width/height/bandwidth limits |
+| `dash_segments(rep) []MediaSegment` | expand `$Number$`/`$Bandwidth$` templates |
+| `resolve_url(base, reference) string` | absolute/relative/protocol-relative joining |
+| `vtt_to_srt(raw string) string` | WebVTT to SubRip export |
+| `MediaFetcher` / `new_media_fetcher()` | `transfer.Fetcher` that appends segments into one output file; `live_progress` and `cancel` fields |
+
+Segment counts and per-segment sizes are bounded; a hostile manifest cannot
+turn one URL into unbounded disk use. Variant/audio/subtitle selection is by
+the preferences struct; a missing dimension means "any".
+
+## sandbox — untrusted-data capability boundary
+
+```v
+import mahdirir.fluxdl.sandbox
+```
+
+Pure size/count/path rules plus a `Runner` interface an embedder implements to
+parse swarm data in a child process. fluxdl ships no Runner on purpose.
+
+| Symbol | Purpose |
+|---|---|
+| `Policy`, `default_policy()` | byte caps, file count/depth, anchored output root; zero means "broken", never "unlimited" |
+| `allows_metainfo_bytes`, `allows_peer_frame_bytes`, `allows_file_paths`, `allows_output_path` | reject before decoding; paths are component-wise and lexical |
+| `Job`, `gate(job) !`, `dispatch(runner, job)` | gate untrusted bytes, then optionally hand them to the embedder |
+
+Enable the checks for CLI/RPC torrents with `FLUXDL_SANDBOX=1`.
+
+## scheduler — pure queue rules
+
+```v
+import mahdirir.fluxdl.scheduler
+```
+
+No clock, sockets or goroutines: the caller supplies the current second and
+applies the decision.
+
+| Symbol | Purpose |
+|---|---|
+| `Category`, `Candidate`, `TimeWindow`, `WindowRule` | priority, category cap, half-open seconds-of-day windows |
+| `order_by_priority`, `admit` | higher priority first then FIFO; start/hold decision with window caps |
+| `second_of_day`, `contains`, `cap_for_second` | pure time helpers (negative epochs and midnight wrap handled) |
+
+## handoff — restricted loopback endpoint
+
+```v
+import mahdirir.fluxdl.handoff
+```
+
+`build`/`build_with_header` validate a browser call against the same secret
+and a five-method allowlist (`addUri`, `tellStatus`, `tellActive`, `remove`,
+`getNotices`). `Handler.handle(req)` serves `POST /handoff` on loopback only,
+refusing non-loopback peers, Host and Origin, and redacting the token from
+errors. `serve` installs it through `rpc.serve_with_factory`.
+
+## guard — opt-in child supervision
+
+```v
+import mahdirir.fluxdl.guard
+```
+
+Pure restart policy (`backoff_ms`, `delay_ms`, `decide`, crash windows and
+probe health) plus a `Guard` that spawns a child with argv arrays. Tests never
+spawn: the clock and sleeper are injected.
+
+| Symbol | Purpose |
+|---|---|
+| `Policy`, `default_policy`, `State`, `decide` | bounded exponential backoff, jitter, crash threshold, probe-first decisions |
+| `child_args`, `new`, `supervise(clock, sleeper)` | no-shell argv validation and a caller-driven supervision loop |
+
+CLI: `fluxdl guard -- <child args>`.
+
+## plugins — capability-checked host seams
+
+```v
+import mahdirir.fluxdl.plugins
+```
+
+| Symbol | Purpose |
+|---|---|
+| `Capability`, `Manifest`, `Resolution`, `Challenge` | bounded payloads and declared capabilities |
+| `Hoster`, `CaptchaService`, `Registry` | host-supplied implementations registered with `add_hoster` / `add_service` |
+| `gate_manifest`, `gate_resolution`, `gate_challenge`, `gate_argv` | refuse shell, DRM circumvention and automated solving at registration and on result |
+
+No site-specific extractor, captcha solver or bypass ships with fluxdl.
 
 ## util — shared validators
 
@@ -405,11 +551,11 @@ not on the contents; it guards the RPC secret on every request.
 import mahdirir.fluxdl.torrent
 ```
 
-Bencode, `.torrent` metadata, HTTP trackers, the peer wire protocol,
-rarest-first piece selection with SHA1 verification of every piece, DHT/PEX
-peer discovery, magnet metadata resolution and opt-in seeding. Every byte here
-is untrusted: lengths are checked before slices, malformed values are errors
-rather than panics.
+Bencode, `.torrent` metadata, HTTP and UDP trackers, the peer wire protocol,
+priority/rarest-first piece selection with SHA1 verification of every piece,
+DHT/PEX/LPD peer discovery, web seeds, magnet metadata resolution and opt-in
+seeding with ratio/time limits. Every byte here is untrusted: lengths are
+checked before slices, malformed values are errors rather than panics.
 
 ### Metainfo and magnets (`metainfo.v`)
 
@@ -419,9 +565,10 @@ rather than panics.
 | `Decoder` | `{ data, pos, info_raw }`; `info_raw` captures the info dict's exact bytes for the info hash |
 | `decode(data []u8) !BValue` | parse one bencoded value |
 | `TorrentFile` | `{ path, length }` |
-| `Torrent` | `{ announce, name, piece_length, pieces, length, files, info_hash_raw }` |
+| `Torrent` | `{ announce, announce_list, web_seeds, http_seeds, name, piece_length, pieces, length, files, info_hash_raw, info_raw }` |
+| `t.trackers(configured, excluded) []string` | merge announce tiers with `bt-tracker` options and exclusions |
 | `parse(data []u8) !Torrent` | parse a `.torrent` file |
-| `parse_magnet(uri string) !Torrent` | parse a magnet URI into a metadata-less torrent |
+| `parse_magnet(uri string) !Torrent` | parse a magnet URI into a metadata-less torrent (all `tr=` values) |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!
@@ -501,6 +648,26 @@ when its SHA1 equals the magnet's info hash.
 | `resolve_magnet(magnet &Torrent) !&Torrent` | tracker → DHT → `ut_metadata` into a full `Torrent` |
 | `download(t &Torrent, dir string) !string` | fetch a torrent, return the completed file path |
 | `seed(meta &Torrent, dir string, port int) !` | serve completed pieces to inbound peers; blocks |
+| `ClientConfig` | `{ trackers, exclude_trackers, max_peers, request_speed_limit, selected, priorities, save_metadata, load_metadata, metadata_only, dht_data, dht_entry_points, lpd, live_progress, cancel, check_existing }` |
+| `download_with_config(t, dir, ClientConfig) !string` | the same path with multi-tracker, peer caps, piece subset/priority and metadata options |
+| `piece_order(count, availability, priorities, selected) []int` | pure priority-first then rarest-first order |
+| `pieces_for_files(t, file_indices) []int` | aria2 1-based `select-file` → overlapping pieces |
+| `piece_targets(t, index) []PieceTarget` | one piece → per-file offset/length slices |
+| `parse_piece_priorities(raw, count) map[int]int` | `head=N`, `tail=N`, `N-M` and single-index priorities |
+| `seed_with_limits(meta, dir, port, ratio f64, seconds int) !` | seed until either limit is reached |
+| `should_stop(uploaded, target, elapsed_ns, seconds) bool` | pure seed-limit rule |
+| `discover(trackers, info_hash, peer_id, port, left) ![]Peer` | UDP or HTTP multi-tracker fallback |
+| `parse_udp_connect` / `parse_udp_announce` | pure BEP 15 reply decoders |
+| `encode_nodes` / `decode_nodes`, `Dht.save/load` | persisted routing table; `dht-entry-point` seeds it |
+| `encode_lpd` / `parse_lpd` / `discover_lpd` | BEP 14 announce and brief local discovery |
+| `fetch_web_seed(url, meta, index, path) !i64` | BEP 19 ranged piece fetch with SHA1 check |
+| `handshake_utp` | BEP 29 handshake over the `net.utp` adapter (`torrent/utp_adapter.v` owns the UDP socket, monotonic clock and timer pump) |
+| `accept_encrypted`, `seed_encrypted` | inbound MSE/PE handshake and seeding over the encrypted stream |
+| `TlsWireConfig`, `handshake_tls` | opt-in certificate-verified TLS Wire (non-standard for BitTorrent) |
+| `ProcessRunner`, `run_child` (in `sandbox`) | real capped child-process Runner and the built-in canonical re-encoder |
+| `encode(t) ![]u8` | canonical bencode of the safe metainfo subset, used by the sandbox child |
+| `handshake_mse_secure` | authenticated AES-GCM MSE (HKDF + transcript binding), non-interoperable with stock peers |
+| `connect_tls_or_fallback`, `TlsMode` | private reserved-bit negotiation with `prefer`/`require` downgrade rules |
 
 ```v
 meta := torrent.parse(os.read_file('ubuntu.iso.torrent')!)!

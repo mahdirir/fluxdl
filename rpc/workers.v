@@ -2,9 +2,11 @@ module rpc
 
 import fluxdl.checksum
 import fluxdl.link
+import fluxdl.plan
 import fluxdl.torrent
 import fluxdl.transfer
 import fluxdl.util
+import encoding.hex
 import os
 import time
 
@@ -23,9 +25,31 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	if dir == '' {
 		dir = m.options['dir']
 	}
+	mut follow := opts['follow-torrent']
+	if follow == '' {
+		follow = m.options['follow-torrent']
+	}
+	if follow == 'mem' {
+		m.torrents[gid] = meta
+	}
+	if m.sandbox_active() {
+		mut paths := []string{}
+		for file in meta.files {
+			paths << file.path
+		}
+		if !m.sandbox_policy.allows_file_paths(paths) {
+			m.mu.unlock()
+			return error('sandbox: torrent file paths exceed policy')
+		}
+		output := os.join_path(os.real_path(dir), link.safe_name(meta.name))
+		if !m.sandbox_policy.allows_output_path(output) {
+			m.mu.unlock()
+			return error('sandbox: torrent output path outside the policy root')
+		}
+	}
 	d := Download{
 		gid:           gid
-		uri:           'magnet:?xt=urn:btih:${meta.name}'
+		uri:           'magnet:?xt=urn:btih:${hex.encode(meta.info_hash_raw, hex.EncodeParams{})}'
 		uris:          []
 		status:        'waiting'
 		total:         meta.length
@@ -40,7 +64,7 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 	m.started_at[gid] = i64(time.sys_mono_now())
 	m.queue_version++
 	m.mu.unlock()
-	if m.auto_start {
+	if m.auto_start && follow != 'mem' {
 		go m.run_torrent(gid, meta, dir)
 	}
 	return gid
@@ -49,7 +73,10 @@ fn (mut m Manager) add_torrent(meta &torrent.Torrent, opts map[string]string) !s
 fn (mut m Manager) run_torrent(gid string, meta &torrent.Torrent, dir string) {
 	name := link.safe_name(meta.name)
 	m.set_started(gid, meta.length, os.join_path(dir, name), dir, name)
-	path := torrent.download(meta, dir) or {
+	m.mu.lock()
+	conf := m.torrent_config_locked(m.downloads[gid].options)
+	m.mu.unlock()
+	path := torrent.download_with_config(meta, dir, conf) or {
 		m.notice('torrent ${gid} failed: ${err.msg()}')
 		m.set_error(gid, 1, err.msg())
 		return
@@ -75,6 +102,67 @@ fn (mut m Manager) run_torrent(gid string, meta &torrent.Torrent, dir string) {
 	// locked variant or the two locks deadlock and every later status call
 	// waits forever.
 	m.notice_locked('download complete: ${gid}')
+}
+
+// set_chunk_checks attaches Metalink chunk hashes to a queued download. The
+// worker snapshots them under the same lock as the rest of its options.
+pub fn (mut m Manager) set_chunk_checks(gid string, checks []transfer.ChunkCheck) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	m.chunk_checks[gid] = checks.clone()
+}
+
+// torrent_config_locked snapshots the M10 swarm options, per-download first
+// with the global settings as fallback. Caller holds m.mu.
+fn (m &Manager) torrent_config_locked(per map[string]string) torrent.ClientConfig {
+	mut pick := fn [per, m] (key string) string {
+		if key in per && per[key] != '' {
+			return per[key]
+		}
+		return m.options[key]
+	}
+	return torrent.ClientConfig{
+		trackers:            split_csv(pick('bt-tracker'))
+		exclude_trackers:    split_csv(pick('bt-exclude-tracker'))
+		max_peers:           util.int_or(pick('bt-max-peers'), 30)
+		request_speed_limit: util.i64_or(pick('bt-request-peer-speed-limit'), 0)
+		selected_files:      parse_indices(pick('select-file'))
+		prioritize_piece:    pick('bt-prioritize-piece')
+		priorities:          map[int]int{}
+		save_metadata:       pick('bt-save-metadata')
+		load_metadata:       pick('bt-load-saved-metadata')
+		metadata_only:       util.is_truthy(pick('bt-metadata-only'))
+		dht_data:            pick('dht-file-path')
+		dht_entry_points:    split_csv(pick('dht-entry-point'))
+		lpd:                 util.is_truthy(pick('bt-lpd'))
+		transport:           pick('bt-transport')
+		encryption:          pick('bt-encryption')
+		tls:                 torrent.TlsWireConfig{ server_name: pick('bt-tls-server-name') }
+	}
+}
+
+fn split_csv(raw string) []string {
+	mut out := []string{}
+	for part in raw.split(',') {
+		value := part.trim_space()
+		if value != '' {
+			out << value
+		}
+	}
+	return out
+}
+
+fn parse_indices(raw string) []int {
+	mut out := []int{}
+	for part in split_csv(raw) {
+		n := util.int_or(part, 0)
+		if n > 0 {
+			out << n - 1
+		}
+	}
+	return out
 }
 
 fn (mut m Manager) add(uris []string, opts map[string]string) !string {
@@ -110,6 +198,20 @@ fn (mut m Manager) add(uris []string, opts map[string]string) !string {
 	return gid
 }
 
+// segment_log returns the per-gid range log, creating it on first use.
+fn (mut m Manager) segment_log(gid string) &transfer.SegmentLog {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if gid in m.logs {
+		return m.logs[gid] or { transfer.new_segment_log() }
+	}
+	log := transfer.new_segment_log()
+	m.logs[gid] = log
+	return log
+}
+
 fn (mut m Manager) run(gid string) {
 	// Concurrency gate: aria2's max-concurrent-downloads bounds how many
 	// rows are active at once. A row started past the cap stays waiting;
@@ -124,6 +226,11 @@ fn (mut m Manager) run(gid string) {
 	mut out := ''
 	mut conn_opt := ''
 	mut min_opt := ''
+	mut split_opt := ''
+	mut dynamic := false
+	mut selector := ''
+	mut stream_selector := ''
+	mut reuse_uri := false
 	mut retry_opt := ''
 	mut delay_opt := ''
 	mut checksum_opt := ''
@@ -135,6 +242,7 @@ fn (mut m Manager) run(gid string) {
 	mut dry_run := false
 	mut remote_time := false
 	mut lowest_speed := i64(0)
+	mut chunk_checks := []transfer.ChunkCheck{}
 	m.mu.lock()
 	if gid in m.downloads {
 		d := m.downloads[gid]
@@ -145,10 +253,44 @@ fn (mut m Manager) run(gid string) {
 		}
 		out = d.options['out']
 		conn_opt = d.options['max-connection-per-server']
+		if conn_opt == '' {
+			conn_opt = m.options['max-connection-per-server']
+		}
 		min_opt = d.options['min-split-size']
+		if min_opt == '' {
+			min_opt = m.options['min-split-size']
+		}
+		split_opt = d.options['split']
+		if split_opt == '' {
+			split_opt = m.options['split']
+		}
+		dynamic = util.is_truthy(if 'dynamic-segmentation' in d.options && d.options['dynamic-segmentation'] != '' {
+			d.options['dynamic-segmentation']
+		} else {
+			m.options['dynamic-segmentation']
+		})
+		selector = d.options['uri-selector']
+		if selector == '' {
+			selector = m.options['uri-selector']
+		}
+		stream_selector = d.options['stream-piece-selector']
+		if stream_selector == '' {
+			stream_selector = m.options['stream-piece-selector']
+		}
+		reuse_uri = util.is_truthy(if 'reuse-uri' in d.options && d.options['reuse-uri'] != '' {
+			d.options['reuse-uri']
+		} else {
+			m.options['reuse-uri']
+		})
 		retry_opt = d.options['max-retries']
 		if retry_opt == '' {
+			retry_opt = d.options['max-tries']
+		}
+		if retry_opt == '' {
 			retry_opt = m.options['max-retries']
+		}
+		if retry_opt == '' {
+			retry_opt = m.options['max-tries']
 		}
 		delay_opt = d.options['retry-delay']
 		if delay_opt == '' {
@@ -179,6 +321,9 @@ fn (mut m Manager) run(gid string) {
 		} else {
 			m.options['remote-time']
 		})
+		if gid in m.chunk_checks {
+			chunk_checks = m.chunk_checks[gid].clone()
+		}
 		lowest_speed = util.i64_or(if 'lowest-speed-limit' in d.options && d.options['lowest-speed-limit'] != '' {
 			d.options['lowest-speed-limit']
 		} else {
@@ -206,19 +351,35 @@ fn (mut m Manager) run(gid string) {
 	// reads them, so they must be installed before it runs.
 	m.http.set_conf(http_conf)
 
-	// Mirror liveness: use the first source that answers a bounded probe.
+	// Mirror liveness: ask the selector for the next source and record each
+	// probe so the next download can prefer a mirror that actually answered.
 	mut chosen := ''
 	mut meta := transfer.Meta{}
 	mut chosen_fetcher := m.fetcher
-	for u in uris {
+	mut used := map[string]bool{}
+	for {
+		mut u := plan.choose_uri(uris, m.server_stats, selector, used)
+		if u == '' && reuse_uri && used.len > 0 {
+			// Every mirror failed once; reuse-uri lets a retry try them again
+			// instead of failing a download permanently after a blip.
+			used = map[string]bool{}
+			u = plan.choose_uri(uris, m.server_stats, selector, used)
+		}
+		if u == '' {
+			break
+		}
+		used[u] = true
 		if cancel.is_stopped() {
 			return
 		}
 		candidate_fetcher := m.fetcher_for(u)
+		probe_start := i64(time.sys_mono_now())
 		probe := candidate_fetcher.head(u) or {
+			m.record_server(u, false, 0, i64(time.sys_mono_now()) - probe_start)
 			m.notice('mirror down for ${gid}: ${err.msg()}')
 			continue
 		}
+		m.record_server(u, true, probe.length, i64(time.sys_mono_now()) - probe_start)
 		chosen = u
 		meta = probe
 		chosen_fetcher = candidate_fetcher
@@ -245,24 +406,39 @@ fn (mut m Manager) run(gid string) {
 		return
 	}
 
-	conn := util.int_or(conn_opt, 4)
 	min_seg := util.i64_or(min_opt, 0)
+	conn := plan.connection_count(meta.length, util.int_or(split_opt, 0), util.int_or(conn_opt, 4), min_seg)
 	retries := util.int_or(retry_opt, 0)
 	delay_ms := util.i64_or(delay_opt, 1000)
 	fetch_start := i64(time.sys_mono_now())
+	live := transfer.new_live_progress()
+	log := m.segment_log(gid)
+	mut lp := log
+	done := lp.prefix()
+	mut lv := live
+	lv.add(done)
+	m.mu.lock()
+	m.live[gid] = live
+	m.mu.unlock()
 	opts := transfer.Options{
-		connections: conn
-		min_segment: min_seg
-		cancel:      cancel
-		timeout_sec: http_conf.timeout_sec
-		speed_limit: http_conf.speed_limit
-		user_agent:  http_conf.user_agent
-		referer:     http_conf.referer
-		headers:     http_conf.headers
-		http_user:   http_conf.http_user
-		http_passwd: http_conf.http_passwd
-		proxy:       http_conf.proxy
-		no_proxy:    http_conf.no_proxy
+		connections:      conn
+		min_segment:      min_seg
+		dynamic_segments: dynamic
+		max_connections:  conn
+		stream_selector:  stream_selector
+		chunk_checks:     chunk_checks
+		cancel:           cancel
+		live_progress:    live
+		segment_log:      log
+		timeout_sec:      http_conf.timeout_sec
+		speed_limit:      http_conf.speed_limit
+		user_agent:       http_conf.user_agent
+		referer:          http_conf.referer
+		headers:          http_conf.headers
+		http_user:        http_conf.http_user
+		http_passwd:      http_conf.http_passwd
+		proxy:            http_conf.proxy
+		no_proxy:         http_conf.no_proxy
 	}
 	mut succeeded := false
 	for attempt := 0; attempt <= retries; attempt++ {
@@ -270,7 +446,7 @@ fn (mut m Manager) run(gid string) {
 			return
 		}
 		mut progress := &transfer.Progress{}
-		transfer.download_with_meta(chosen, meta, meta.length, 0, path, opts, chosen_fetcher, mut progress) or {
+		transfer.download_with_meta(chosen, meta, meta.length, done, path, opts, chosen_fetcher, mut progress) or {
 			m.notice('attempt ${attempt + 1} for ${gid} failed: ${err.msg()}')
 			if attempt == retries {
 				if !cancel.is_stopped() {
@@ -397,17 +573,22 @@ fn (m &Manager) http_conf_locked(per map[string]string) transfer.FetcherConf {
 		return m.options[key]
 	}
 	return transfer.FetcherConf{
-		user_agent:  pick('user-agent')
-		referer:     pick('referer')
-		headers:     pick('header').split('\n')
-		http_user:   pick('http-user')
-		http_passwd: pick('http-passwd')
-		proxy:       pick_proxy(pick('all-proxy'), pick('http-proxy'), pick('https-proxy'))
-		no_proxy:    pick('no-proxy')
-		timeout_sec: util.int_or(pick('timeout'), util.int_or(pick('connect-timeout'),
+		user_agent:     pick('user-agent')
+		referer:        pick('referer')
+		headers:        pick('header').split('\n')
+		http_user:      pick('http-user')
+		http_passwd:    pick('http-passwd')
+		proxy:          pick_proxy(pick('all-proxy'), pick('http-proxy'), pick('https-proxy'))
+		no_proxy:       pick('no-proxy')
+		timeout_sec:    util.int_or(pick('timeout'), util.int_or(pick('connect-timeout'),
 			60))
-		speed_limit: util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
+		speed_limit:    util.i64_or(pick('max-download-limit'), util.i64_or(pick('max-overall-download-limit'),
 			0))
+		disk_cache:     util.int_or(pick('disk-cache'), 0)
+		certificate:    pick('certificate')
+		private_key:    pick('private-key')
+		ca_certificate: pick('ca-certificate')
+		netrc:          m.netrc.clone()
 	}
 }
 

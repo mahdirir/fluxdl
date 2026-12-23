@@ -8,7 +8,9 @@
 // in a unit test, which is why those rules are here and not in the HTTP code.
 module transfer
 
+import fluxdl.checksum
 import fluxdl.plan
+import fluxdl.util
 import os
 import sync
 import sync.stdatomic
@@ -38,12 +40,39 @@ pub interface Fetcher {
 	fetch(url string, seg plan.Segment, path string) !i64
 }
 
+// ChunkCheck is one Metalink chunk hash, verified before the download is
+// reported complete. A mismatch fails the download like a whole-file checksum.
+pub struct ChunkCheck {
+pub:
+	algo   string
+	digest string
+	length i64
+}
+
 // Options are the per-download knobs Fluxget exposes.
 pub struct Options {
 pub:
 	connections int
 	min_segment i64
-	cancel      &Cancel = unsafe { nil }
+	// dynamic_segments lets a finished connection take the next queued range
+	// instead of sitting idle. max_connections caps how many workers run at
+	// once; 0 falls back to connections.
+	dynamic_segments bool
+	max_connections  int
+	// stream_selector orders the queued pieces: `inorder`, `random` or `geom`
+	// (preview). The default is sequential.
+	stream_selector string
+	// chunk_checks are verified after the workers finish and before success.
+	chunk_checks []ChunkCheck
+	cancel       &Cancel = unsafe { nil }
+	// live_progress receives finished segment bytes for transports that do
+	// not report chunks themselves. HTTP reports through
+	// HttpFetcher's FetcherConf.live_progress instead; set one sink or the
+	// other, never both, or every byte is counted twice.
+	live_progress &LiveProgress = unsafe { nil }
+	// segment_log records each completed segment so a later run can resume
+	// from the contiguous prefix instead of guessing from the file size.
+	segment_log &SegmentLog = unsafe { nil }
 	// timeout_sec bounds one HTTP response read; 0 keeps net.http's default.
 	timeout_sec int
 	// speed_limit caps bytes/sec for this download; 0 means unlimited.
@@ -62,6 +91,8 @@ pub:
 
 // Cancel is a shared stop flag. Pause and remove call stop(); the transfer
 // checks it between segments so a queued download can be abandoned.
+// It is heap-declared because its address is shared between worker and caller.
+@[heap]
 pub struct Cancel {
 mut:
 	stopped stdatomic.AtomicVal[bool]
@@ -98,9 +129,156 @@ pub fn (mut p Progress) add(n i64) {
 	p.value += n
 }
 
+// LiveProgress is a thread-safe byte counter for callers that watch a
+// transfer while it runs. Progress stays the plain counter the collecting
+// loop owns; this one is atomic so a UI thread can read it at any time.
+// It is heap-declared because its address is shared between worker and UI.
+@[heap]
+pub struct LiveProgress {
+mut:
+	done stdatomic.AtomicVal[i64]
+}
+
+// new_live_progress creates a zeroed live counter.
+pub fn new_live_progress() &LiveProgress {
+	return &LiveProgress{ done: stdatomic.new_atomic[i64](0) }
+}
+
+// add records n more bytes. It is safe to call from any worker thread.
+pub fn (mut p LiveProgress) add(n i64) {
+	if n <= 0 {
+		return
+	}
+	p.done.add(n)
+}
+
+// get returns the bytes recorded so far.
+pub fn (mut p LiveProgress) get() i64 {
+	return p.done.load()
+}
+
+// live_add feeds n bytes to p when p is set. Keeping the nil check here means
+// callers treat a missing sink as the normal case, not an error.
+fn live_add(p &LiveProgress, n i64) {
+	if p == unsafe { nil } {
+		return
+	}
+	p.add(n)
+}
+
+// ByteRange is one fully written segment, inclusive at both ends.
+pub struct ByteRange {
+pub:
+	first i64
+	last  i64
+}
+
+// contiguous_prefix returns how many bytes from zero are covered by ranges.
+// A multi-connection download writes ranges out of order, so the file size is
+// not a safe resume offset; the covered prefix is.
+pub fn contiguous_prefix(ranges []ByteRange) i64 {
+	mut sorted := ranges.clone()
+	sorted.sort(a.first < b.first)
+	mut cur := i64(0)
+	for r in sorted {
+		if r.last < cur {
+			continue
+		}
+		if r.first > cur {
+			break
+		}
+		cur = r.last + 1
+	}
+	return cur
+}
+
+// SegmentLog records fully written segments so a later run can resume from the
+// contiguous prefix. Workers finish out of order, so recording is locked;
+// heap-declared because the address is shared with the transfer's threads.
+@[heap]
+pub struct SegmentLog {
+mut:
+	mu     sync.Mutex
+	ranges []ByteRange
+}
+
+// new_segment_log creates an empty log.
+pub fn new_segment_log() &SegmentLog {
+	return &SegmentLog{}
+}
+
+// record adds one completed segment. It is public so a caller can restore a
+// log from a control file before resuming.
+pub fn (mut l SegmentLog) record(first i64, last i64) {
+	l.mu.lock()
+	l.ranges << ByteRange{
+		first: first
+		last:  last
+	}
+	l.mu.unlock()
+}
+
+// prefix returns the bytes from zero that are known to be present.
+pub fn (mut l SegmentLog) prefix() i64 {
+	l.mu.lock()
+	defer {
+		l.mu.unlock()
+	}
+	return contiguous_prefix(l.ranges)
+}
+
+// save writes the recorded ranges as `first-last` lines. A temp file plus a
+// rename keeps a power cut from leaving a half-written control file.
+pub fn (mut l SegmentLog) save(path string) ! {
+	l.mu.lock()
+	mut out := []string{}
+	for r in l.ranges {
+		out << '${r.first}-${r.last}'
+	}
+	l.mu.unlock()
+	tmp := path + '.tmp'
+	os.write_file(tmp, out.join('\n'))!
+	os.mv(tmp, path)!
+}
+
+// load_segment_log reads a control file. A missing file is an empty log, which
+// is the first run, not an error; a malformed line is skipped like a corrupt
+// session line.
+pub fn load_segment_log(path string) &SegmentLog {
+	mut log := new_segment_log()
+	raw := os.read_file(path) or { return log }
+	for line in raw.split_into_lines() {
+		parts := line.trim_space().split('-')
+		if parts.len != 2 {
+			continue
+		}
+		// A control file is untrusted input: String.i64 stops at the first
+		// non-digit, so '9x' would silently become 9.
+		if !util.all_digits(parts[0]) || !util.all_digits(parts[1]) {
+			continue
+		}
+		first := parts[0].i64()
+		last := parts[1].i64()
+		if first >= 0 && last >= first {
+			log.record(first, last)
+		}
+	}
+	return log
+}
+
+// record_segment feeds one finished segment to the log when a caller set one.
+fn record_segment(log &SegmentLog, seg plan.Segment) {
+	if log == unsafe { nil } {
+		return
+	}
+	log.record(seg.first, seg.last)
+}
+
 struct Result {
 	bytes i64
 	err   string
+	// seg is kept so the collecting loop can record completed ranges.
+	seg plan.Segment
 }
 
 // download fetches `url` into `path`, resuming from `done` bytes already on disk.
@@ -128,12 +306,23 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		return error('transfer: unknown length for ${url}')
 	}
 
-	segs := if meta.ranges {
-		plan.resume_plan(total, opts.connections, opts.min_segment, done)
-	} else {
+	mut segs := if !meta.ranges {
 		// No Range support: one connection from byte zero. Any `done` is
 		// discarded too, since we cannot ask for the tail without Range.
 		plan.plan(total, 1, 0)
+	} else if opts.dynamic_segments {
+		// More ranges than connections: a fast connection takes the next
+		// range when it finishes instead of waiting for the slow ones.
+		plan.pieces(total, opts.connections, opts.min_segment, done, 4)
+	} else {
+		plan.resume_plan(total, opts.connections, opts.min_segment, done)
+	}
+	if opts.stream_selector != '' && opts.stream_selector != 'default' {
+		mut ordered := []plan.Segment{}
+		for i in plan.stream_order(segs.len, opts.stream_selector, total + done) {
+			ordered << segs[i]
+		}
+		segs = ordered.clone()
 	}
 	if segs.len == 0 {
 		return 0
@@ -146,8 +335,12 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 	// create the same path would each truncate it. Writes at an offset extend
 	// the file, so only shrink a stale file that is longer than the plan:
 	// padding a failed download with zeros would make it look complete.
+	// Writing the destination in place is intentional: a stopped process
+	// leaves a partial file that resume reads back through the SegmentLog
+	// prefix, and completion is only reported after every segment lands.
 	if !os.exists(path) {
-		os.create(path)!
+		mut created := os.create(path)!
+		created.close()
 	}
 	if os.file_size(path) > total {
 		os.truncate(path, u64(total))!
@@ -163,19 +356,65 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 			return error('transfer: 1 segment(s) failed: ${err.msg()}')
 		}
 		progress.add(n)
+		live_add(opts.live_progress, n)
+		record_segment(opts.segment_log, segs[0])
+		verify_chunks(path, opts.chunk_checks) or { return err }
 		return n
 	}
 
-	// Each worker owns exactly one slot of `results`, so no lock or channel is
-	// needed to collect them. The wait group is the only synchronisation.
+	// Each worker owns exactly one slot of `results`, so no lock is needed to
+	// collect its bytes. The completion channel is only a signal: the collecting
+	// loop reads the slot after the worker writes it and hands a free slot the
+	// next range. Ranges are never fetched twice - splitting an in-flight range
+	// would double-count its bytes while the original worker is still writing.
 	mut results := []Result{len: segs.len}
+	finished_ch := chan int{cap: segs.len}
 	mut wg := sync.new_waitgroup()
-	for i, seg in segs {
-		if cancel_requested(opts.cancel) {
-			break
+	mut slots := segs.len
+	if opts.dynamic_segments {
+		slots = opts.connections
+		if opts.max_connections > 0 {
+			slots = opts.max_connections
 		}
+		if slots < 1 {
+			slots = 1
+		}
+		if slots > segs.len {
+			slots = segs.len
+		}
+	}
+	mut pending := segs.clone()
+	mut next_slot := 0
+	mut live := 0
+	for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
 		wg.add(1)
-		go fetch_one_at(url, path, seg, i, fetcher, mut results, wg)
+		go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
+		pending = pending[1..]
+		next_slot++
+		live++
+	}
+	for live > 0 {
+		slot := <-finished_ch
+		live--
+		if results[slot].err == '' {
+			// Report each segment as it lands: the final sum below runs only
+			// after every worker finished, which is too late for a progress bar.
+			live_add(opts.live_progress, results[slot].bytes)
+			record_segment(opts.segment_log, results[slot].seg)
+		}
+		if opts.dynamic_segments && results[slot].err == '' && !cancel_requested(opts.cancel) && pending.len < slots - live {
+			// The pure rebalance turns one remaining range into two when more
+			// slots are free than ranges waiting: the last range would
+			// otherwise keep all but one connection idle at the finish.
+			pending = plan.rebalance(pending, [], slots - live, opts.min_segment)
+		}
+		for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
+			wg.add(1)
+			go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
+			pending = pending[1..]
+			next_slot++
+			live++
+		}
 	}
 	wg.wait()
 	if cancel_requested(opts.cancel) {
@@ -199,20 +438,133 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 	if failures > 0 {
 		return error('transfer: ${failures} segment(s) failed: ${first_error}')
 	}
+	verify_chunks(path, opts.chunk_checks) or { return err }
 	return written
+}
+
+fn verify_chunks(path string, checks []ChunkCheck) ! {
+	if checks.len == 0 {
+		return
+	}
+	bytes := os.read_bytes(path) or { return error('transfer: cannot read ${path} for chunk checks') }
+	mut offset := 0
+	for chunk in checks {
+		if chunk.length <= 0 || offset + int(chunk.length) > bytes.len {
+			return error('transfer: chunk range is out of bounds')
+		}
+		got := checksum.hash_bytes(bytes[offset..offset + int(chunk.length)], chunk.algo) or {
+			return error(err.msg())
+		}
+		if got != chunk.digest {
+			return error('transfer: chunk ${offset} failed ${chunk.algo} verification')
+		}
+		offset += int(chunk.length)
+	}
 }
 
 fn cancel_requested(c &Cancel) bool {
 	return c != unsafe { nil } && c.is_stopped()
 }
 
-fn fetch_one_at(url string, path string, seg plan.Segment, index int, fetcher &Fetcher, mut results []Result, wg &sync.WaitGroup) {
+fn fetch_one_at(url string, path string, seg plan.Segment, index int, fetcher &Fetcher, mut results []Result, finished_ch chan int, wg &sync.WaitGroup) {
 	defer {
 		wg.done()
 	}
 	n := fetcher.fetch(url, seg, path) or {
-		results[index] = Result{ err: err.msg() }
+		results[index] = Result{
+			err: err.msg()
+			seg: seg
+		}
+		finished_ch <- index
 		return
 	}
-	results[index] = Result{ bytes: n }
+	results[index] = Result{
+		bytes: n
+		seg:   seg
+	}
+	finished_ch <- index
+}
+
+// copy_segment copies one planned segment from a cached whole file into the
+// output file at the segment's offset. It streams in 64 KiB blocks, so a
+// multi-gigabyte cached body is never resident twice. Transports that can only
+// fetch a whole file (FTP, SFTP) use this instead of holding the body in RAM.
+pub fn copy_segment(src_path string, seg plan.Segment, dst_path string) !i64 {
+	mut src := os.open_file(src_path, 'rb')!
+	defer {
+		src.close()
+	}
+	mut dst := os.open_file(dst_path, 'r+b')!
+	defer {
+		dst.close()
+	}
+	dst.seek(seg.first, .start)!
+	mut copied := i64(0)
+	mut buf := []u8{len: 64 * 1024}
+	for copied < seg.len() {
+		want := if seg.len() - copied > i64(buf.len) { buf.len } else { int(seg.len() - copied) }
+		n := src.read_from(u64(seg.first + copied), mut buf[..want]) or { break }
+		if n == 0 {
+			break
+		}
+		dst.write(buf[..n])!
+		copied += n
+	}
+	if copied != seg.len() {
+		return error('transfer: copied ${copied} of ${seg.len()} bytes')
+	}
+	return copied
+}
+
+// CachedBody is one whole file kept on disk by a transport that cannot fetch
+// ranges.
+pub struct CachedBody {
+pub:
+	path   string
+	length i64
+}
+
+// BodyCache caches whole-file bodies on disk, keyed by URL. Transports without
+// range support use it so a multi-gigabyte body is never held in memory.
+@[heap]
+pub struct BodyCache {
+mut:
+	entries map[string]CachedBody
+}
+
+// new_body_cache creates an empty disk cache.
+pub fn new_body_cache() &BodyCache {
+	return &BodyCache{ entries: map[string]CachedBody{} }
+}
+
+// put records a cached path, replacing (and deleting) any older body for key.
+pub fn (mut c BodyCache) put(key string, path string, length i64) {
+	if key in c.entries {
+		old := c.entries[key]
+		// Re-putting the same path must not delete the file we are about to keep.
+		if old.path != path {
+			os.rm(old.path) or {}
+		}
+	}
+	c.entries[key] = CachedBody{
+		path:   path
+		length: length
+	}
+}
+
+// get returns the cached body for key.
+pub fn (c &BodyCache) get(key string) ?CachedBody {
+	if key in c.entries {
+		return c.entries[key]
+	}
+	return none
+}
+
+// drop deletes the cached file and forgets it.
+pub fn (mut c BodyCache) drop(key string) {
+	if key in c.entries {
+		entry := c.entries[key]
+		os.rm(entry.path) or {}
+		c.entries.delete(key)
+	}
 }

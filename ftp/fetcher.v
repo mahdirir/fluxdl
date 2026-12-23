@@ -9,6 +9,7 @@ import fluxdl.plan
 import fluxdl.transfer
 import net.ftp as netftp
 import os
+import time
 
 pub struct Target {
 pub:
@@ -52,32 +53,18 @@ pub fn parse_target(raw string) !Target {
 	}
 }
 
-struct Cache {
-mut:
-	data map[string][]u8
-}
-
-fn (mut c Cache) put(key string, value []u8) {
-	c.data[key] = value
-}
-
-fn (c &Cache) get(key string) ?[]u8 {
-	if key in c.data {
-		return c.data[key]
-	}
-	return none
-}
-
+// Fetcher is an FTP transport whose whole-file body lives on disk between
+// head() and fetch().
 pub struct Fetcher {
-	cache &Cache
+	cache &transfer.BodyCache
 }
 
 // new_fetcher creates a Fetcher with an empty per-URL body cache.
 pub fn new_fetcher() &Fetcher {
-	return &Fetcher{ cache: &Cache{ data: map[string][]u8{} } }
+	return &Fetcher{ cache: transfer.new_body_cache() }
 }
 
-// head downloads the file once and remembers its bytes for fetch().
+// head downloads the file once and caches it on disk for fetch().
 pub fn (f Fetcher) head(url string) !transfer.Meta {
 	target := parse_target(url) or {
 		return error('ftp: ${err.msg()}')
@@ -95,23 +82,27 @@ pub fn (f Fetcher) head(url string) !transfer.Meta {
 	data := client.get(target.path) or {
 		return error('ftp: get failed: ${err.msg()}')
 	}
-	f.cache.put(url, data)
+	cache_path := os.join_path(os.temp_dir(), 'fluxdl-ftp-${os.getpid()}-${i64(time.sys_mono_now())}.bin')
+	os.write_file_array(cache_path, data) or {
+		return error('ftp: cannot cache body: ${err.msg()}')
+	}
+	f.cache.put(url, cache_path, data.len)
 	return transfer.Meta{
 		length: data.len
 		ranges: false
 	}
 }
 
-// fetch writes the cached body at the segment offset.
+// fetch streams the cached body at the segment offset and drops the cache
+// once the whole file has been copied.
 pub fn (f Fetcher) fetch(url string, seg plan.Segment, path string) !i64 {
-	data := f.cache.get(url) or {
+	cached := f.cache.get(url) or {
 		return error('ftp: no cached body for ${url}')
 	}
-	mut file := os.open_file(path, 'r+b')!
-	defer {
-		file.close()
+	n := transfer.copy_segment(cached.path, seg, path)!
+	if seg.first == 0 && seg.len() == cached.length {
+		mut cache := f.cache
+		cache.drop(url)
 	}
-	file.seek(seg.first, .start)!
-	file.write(data)!
-	return data.len
+	return n
 }

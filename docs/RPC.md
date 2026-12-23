@@ -78,6 +78,30 @@ and the on-disk session format keep their established names.
 | `aria2.shutdown` / `aria2.forceShutdown` | — | `"OK"` |
 | `aria2.getNotices` | — | array of event strings (fluxdl extension) |
 
+`aria2.addUri` expands parameterised URIs before queuing them. With
+`force-sequential=true`, each concrete URI becomes its own row; otherwise they
+are mirrors of one row. `checksum` accepts either a bare digest or
+`md5=`/`sha1=`/`sha256=DIGEST`. `max-tries` is an alias of `max-retries`;
+`split`, `max-connection-per-server`, `min-split-size` and
+`dynamic-segmentation` decide how byte ranges are shared; `stream-piece-selector`
+(`default`/`inorder`/`random`/`geom`) orders the pieces. Mirrors are chosen by
+`uri-selector` (`inorder`/`feedback`/`adaptive`) using a persisted table from
+`server-stat-if`/`server-stat-of`, with `reuse-uri` allowing a retry to revisit
+a failed mirror. `disk-cache` (bytes) buffers small chunk writes.
+
+Swarm and Metalink options: `bt-tracker`, `bt-exclude-tracker`, `bt-max-peers`,
+`bt-request-peer-speed-limit`, `bt-lpd`, `bt-save-metadata`,
+`bt-load-saved-metadata`, `bt-metadata-only`, `dht-entry-point`, `dht-file-path`,
+`select-file` (1-based, writes real multi-file output), `index-out`,
+`bt-prioritize-piece` (`head=N`, `tail=N`, `N-M`, single indices),
+`seed-ratio`, `seed-time`, `follow-torrent`/`follow-metalink=mem`,
+`metalink-base-uri`, `metalink-location`/`language`/`protocol`/`os` and
+`metalink-sig-path`. `all-proxy`/`http-proxy`/`https-proxy` also accept
+`socks5://` URLs; `certificate`/`private-key`/`ca-certificate` pass client and
+CA certificates to `net.http`. A `netrc` path and a
+Mozilla `cookie-file` are read once at daemon startup, and `input-file` queues
+an aria2-format batch at startup too.
+
 ### System
 
 | Method | Arguments | Result |

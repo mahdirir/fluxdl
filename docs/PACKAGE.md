@@ -1,7 +1,7 @@
 # fluxdl as a V package
 
-`fluxdl` is a V package with twelve public modules and no third-party dependencies.
-It builds with V 0.5.2.
+`fluxdl` is a V package with nineteen public modules and no third-party dependencies.
+It builds with V 0.5.3-dev (master at/past `63d79ad`).
 
 ## Install
 
@@ -44,12 +44,19 @@ component (`plan`, `link`, …), because V flattens module prefixes.
 | `transfer` | `Meta`, `Fetcher`, `Options`, `Progress`, `HttpFetcher`, `download`, `download_with_meta` | fetching ranges, with an injectable transport |
 | `rpc` | `Manager`, `new_manager`, `Handler`, `serve`, `version` | the loopback JSON-RPC surface Fluxget calls |
 | `util` | `all_digits`, `int_or`, `i64_or`, `decode_hex_pair`, `secure_equal` | validating untrusted numbers, hex escapes and secrets |
-| `checksum` | `hash_bytes`, `hash_file`, `verify_file` | md5/sha1/sha256 verification |
-| `metalink` | `MetalinkFile`, `parse` | Metalink 4 files, URLs and hashes |
+| `config` | `parse_conf`, `parse_input`, `expand_uri`, `parse_netrc`, cookie file helpers | pure parsers for conf/input/netrc/cookie files |
+| `checksum` | `hash_bytes`, `hash_file`, `verify_file`, `parse_spec` | md5/sha1/sha256 verification, including `TYPE=DIGEST` |
+| `metalink` | `MetalinkFile`, `parse`, `parse_document`, `filter`, `check_chunks` | Metalink 3/4 files, URLs, preferences and chunk hashes |
+| `media` | `parse_m3u8`, `parse_mpd`, `select_variant`, `MediaFetcher`, `vtt_to_srt` | HLS/DASH playlists and segment assembly |
 | `ftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file FTP downloads |
 | `sftp` | `Fetcher`, `new_fetcher`, `parse_target` | whole-file SFTP downloads via the system client |
-| `transports` | `Registry`, `new`, `register`, `fetcher_for`, `Factory` | one registration point for URL schemes |
-| `torrent` | `Torrent`, `parse`, `parse_magnet`, `download`, `resolve_magnet`, `seed`, `announce`, `handshake`, `new_dht` | bencode, trackers, DHT/PEX/magnets, peer wire, SHA1 pieces, seeding |
+| `transports` | `Registry`, `new`, `register`, `register_media`, `fetcher_for`, `Factory` | one registration point for URL schemes and manifests |
+| `torrent` | `Torrent`, `parse`, `download_with_config`, `seed_with_limits`, `discover`, `handshake_utp`, `handshake_encrypted` | bencode, HTTP/UDP trackers, DHT/PEX/LPD/magnets, web seeds, TCP/uTP/obfuscated peer wire, SHA1 pieces, seeding |
+| `sandbox` | `Policy`, `default_policy`, `Job`, `gate`, `dispatch`, `Runner` | pure capability checks before untrusted swarm bytes are decoded |
+| `scheduler` | `Category`, `Candidate`, `admit`, `order_by_priority` | category/priority/time-window rules (caller applies them) |
+| `handoff` | `build`, `Handler`, `is_allowed` | restricted loopback POST /handoff for browser handoff |
+| `guard` | `Policy`, `decide`, `child_args`, `Guard.supervise` | opt-in bounded child restarts |
+| `plugins` | `Registry`, `Hoster`, `CaptchaService`, `gate_*` | capability-checked hoster/captcha seams; no solvers or bypasses |
 
 `transfer.Fetcher` is the seam for callers that want to own the transport:
 implement `head` and `fetch`, then call `transfer.download` with your
@@ -77,6 +84,7 @@ vpm, not by the module name.
 
 It is a library and a CLI, not an OS-level service manager. Fluxget still owns
 process restart and deployment; HTTP readiness is exposed via
-`GET /health`. uTP and BitTorrent protocol encryption are non-goals. The
+`GET /health`. Inbound uTP seeding is a non-goal (seeding is TCP-only);
+outbound `-u` runs on vlib `net.utp`. The
 Fluxget cut-over test lives in Fluxget's repository.
 See [ROADMAP.md](../ROADMAP.md) for scope history.

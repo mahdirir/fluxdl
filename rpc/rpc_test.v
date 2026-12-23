@@ -2,11 +2,14 @@ module rpc
 
 import fluxdl.plan
 import fluxdl.session
+import fluxdl.torrent
 import fluxdl.transfer
+import fluxdl.transports
 import encoding.base64
 import json2
 import os
 import strings
+import time
 
 // A fetcher that never opens a socket. It lets the RPC tests assert the wire
 // shape instead of waiting for a download, which is the whole division of
@@ -230,6 +233,33 @@ fn test_pause_and_remove_signal_the_worker_to_stop() {
 	assert cancel.is_stopped(), 'pause must stop the worker'
 }
 
+fn test_unpause_restarts_the_worker() {
+	mut m := new_test_manager('')
+	added := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
+	gid := any_str(result_of(added))
+	_ = m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.pause","params":["${gid}"]}')
+	old := m.cancels[gid] or { panic('no cancel token') }
+	assert old.is_stopped(), 'pause stops the token'
+	// A restart must go through a fetcher that cannot open a socket.
+	m.registry = transports.with_http(&TestFetcher{})
+	m.auto_start = true
+	unpaused := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.unpause","params":["${gid}"]}')
+	assert any_str(result_of(unpaused)) == gid, unpaused
+	fresh := m.cancels[gid] or { panic('no cancel token') }
+	assert !fresh.is_stopped(), 'unpause mints a fresh token'
+	mut status := ''
+	for _ in 0 .. 500 {
+		m.mu.lock()
+		status = m.downloads[gid].status
+		m.mu.unlock()
+		if status == 'complete' || status == 'error' {
+			break
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	assert status == 'complete', status
+}
+
 fn test_session_restore_and_notice_queue() {
 	mut m := new_test_manager('')
 	entries := [session.Entry{
@@ -363,4 +393,147 @@ fn test_no_torrent_disables_swarm_methods() {
 	// Plain downloads are unaffected by the gate.
 	allowed := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
 	assert any_str(result_of(allowed)).len == 16, allowed
+}
+
+fn test_connection_options_are_exposed_on_the_wire() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.getGlobalOption","params":[]}')
+	obj := any_map(result_of(raw))
+	assert any_str(field(obj, 'split')) == '4', any_str(field(obj, 'split'))
+	assert any_str(field(obj, 'dynamic-segmentation')) == 'false', any_str(field(obj, 'dynamic-segmentation'))
+	assert any_str(field(obj, 'stream-piece-selector')) == 'default', any_str(field(obj, 'stream-piece-selector'))
+	assert any_str(field(obj, 'max-tries')) == '0', any_str(field(obj, 'max-tries'))
+	assert any_str(field(obj, 'certificate')) == '', 'mutual TLS options are on the wire'
+	assert any_str(field(obj, 'private-key')) == '', any_str(field(obj, 'private-key'))
+	assert any_str(field(obj, 'ca-certificate')) == '', any_str(field(obj, 'ca-certificate'))
+}
+
+fn test_force_sequential_expands_one_uri_into_separate_rows() {
+	mut m := new_test_manager('')
+	raw := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f[1-2].bin"],{"force-sequential":"true"}]}')
+	assert any_str(result_of(raw)).len == 16, raw
+	assert m.downloads.len == 2, 'two concrete URIs, two rows: ${m.downloads.len}'
+}
+
+fn test_follow_torrent_mem_keeps_the_metainfo_without_a_worker() {
+	mut m := new_test_manager('')
+	mut opts := map[string]string{}
+	opts['follow-torrent'] = 'mem'
+	mut meta := torrent.parse(tiny_torrent()) or { panic(err.msg()) }
+	gid := m.add_torrent(&meta, opts) or { panic(err.msg()) }
+	assert m.torrents.len == 1, 'the parsed document is owned in memory: ${m.torrents.len}'
+	stored := m.torrents[gid] or { panic('follow-torrent=mem lost the document') }
+	assert stored.name == 'hello', stored.name
+	assert !m.downloads[gid].uri.starts_with('magnet:?xt=urn:btih:hello'), 'the magnet URI uses the hash, not the name'
+}
+
+fn test_add_metalink_attaches_chunk_checks_to_the_gid() {
+	mut m := new_test_manager('')
+	dir := os.join_path(os.temp_dir(), 'fluxdl-rpc-test')
+	path := os.join_path(dir, 'chunks.metalink')
+	xml := '<metalink version="3.0"><files><file name="abc.bin">' +
+		'<url>https://example.test/abc.bin</url>' +
+		'<chunk length="3"><hash type="sha256">ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad</hash></chunk>' +
+		'</file></files></metalink>'
+	os.write_file(path, xml) or { panic(err.msg()) }
+	payload := '{"jsonrpc":"2.0","id":1,"method":"aria2.addMetalink","params":["${path.replace('\\', '\\\\')}"]}'
+	raw := m.handle_payload(payload)
+	gids := any_arr(result_of(raw))
+	assert gids.len == 1, raw
+	gid := any_str(gids[0])
+	assert m.chunk_checks[gid].len == 1, 'the chunk hash travels with the row: ${m.chunk_checks[gid].len}'
+	assert m.chunk_checks[gid][0].algo == 'sha256', m.chunk_checks[gid][0].algo
+}
+
+fn test_mirror_probes_update_the_server_stats_table() {
+	mut m := new_test_manager('')
+	m.record_server('https://a/f', false, 0, 20)
+	m.record_server('https://a/f', true, 1024, 10)
+	stat := m.server_stats['https://a/f']
+	assert stat.failures == 1 && stat.successes == 1, '${stat}'
+	assert stat.bytes == 1024 && stat.rtt_ns == 15, '${stat}'
+	path := os.join_path(os.temp_dir(), 'fluxdl-rpc-test', 'server-stats.dat')
+	os.rm(path) or {}
+	m.options['server-stat-of'] = path
+	m.save_server_stats()
+	assert os.exists(path), 'the feedback table must survive a restart'
+}
+
+fn test_input_file_queues_expanded_uris_with_their_options() {
+	mut m := new_test_manager('')
+	path := os.join_path(os.temp_dir(), 'fluxdl-rpc-test', 'input.txt')
+	os.write_file(path, 'https://a/f{1..2}.bin out=one.bin\n') or { panic(err.msg()) }
+	m.options['input-file'] = path
+	assert m.load_input_file() == 1, 'one input line becomes one mirror set'
+	assert m.downloads.len == 1, '${m.downloads.len}'
+	for _, d in m.downloads {
+		assert d.uris.len == 2, 'the brace range expanded into mirrors: ${d.uris.len}'
+		assert d.options['out'] == 'one.bin', d.options['out']
+	}
+}
+
+fn test_live_progress_is_visible_and_bypasses_the_cache() {
+	mut m := new_test_manager('')
+	added := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
+	gid := any_str(result_of(added))
+	m.set_started(gid, 1024, 'f.bin', 'D:/x', 'f.bin')
+	// Prime the per-row cache with the zero value.
+	_ = m.handle_payload('{"jsonrpc":"2.0","id":2,"method":"aria2.tellStatus","params":["${gid}"]}')
+	live := transfer.new_live_progress()
+	mut lp := live
+	lp.add(400)
+	m.mu.lock()
+	m.live[gid] = live
+	m.mu.unlock()
+	status := m.handle_payload('{"jsonrpc":"2.0","id":3,"method":"aria2.tellStatus","params":["${gid}"]}')
+	assert any_num_str(field(any_map(result_of(status)), 'completedLength')) == '400', status
+	lp.add(200)
+	after := m.handle_payload('{"jsonrpc":"2.0","id":4,"method":"aria2.tellStatus","params":["${gid}"]}')
+	assert any_num_str(field(any_map(result_of(after)), 'completedLength')) == '600', 'live progress must not be cached: ${after}'
+	lp.add(600)
+	clamped := m.handle_payload('{"jsonrpc":"2.0","id":5,"method":"aria2.tellStatus","params":["${gid}"]}')
+	assert any_num_str(field(any_map(result_of(clamped)), 'completedLength')) == '1024', 'live progress is clamped to the total: ${clamped}'
+}
+
+// FloorFetcher refuses any segment that starts before floor. It proves a
+// restarted worker resumed from the recorded prefix rather than byte zero.
+struct FloorFetcher {
+	floor i64
+}
+
+pub fn (f FloorFetcher) head(_url string) !transfer.Meta {
+	return transfer.Meta{
+		length: 1024
+		ranges: true
+	}
+}
+
+pub fn (f FloorFetcher) fetch(_url string, seg plan.Segment, _path string) !i64 {
+	if seg.first < f.floor {
+		return error('fetched below the resume floor: ${seg.first}')
+	}
+	return seg.len()
+}
+
+fn test_a_restarted_worker_resumes_from_the_segment_log() {
+	mut m := new_test_manager('')
+	added := m.handle_payload('{"jsonrpc":"2.0","id":1,"method":"aria2.addUri","params":[["https://a/f.bin"]]}')
+	gid := any_str(result_of(added))
+	// Without resume, the first segment would start at 0 and be refused.
+	m.registry = transports.with_http(&FloorFetcher{ floor: 512 })
+	log := transfer.new_segment_log()
+	mut lg := log
+	lg.record(0, 511)
+	m.mu.lock()
+	m.logs[gid] = log
+	mut d := m.downloads[gid]
+	d.status = 'active'
+	m.downloads[gid] = d
+	m.mu.unlock()
+	m.run(gid)
+	m.mu.lock()
+	status := m.downloads[gid].status
+	err_msg := m.downloads[gid].error_message
+	m.mu.unlock()
+	assert status == 'complete', '${status}: ${err_msg}'
 }

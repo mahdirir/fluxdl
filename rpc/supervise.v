@@ -3,6 +3,7 @@ module rpc
 import fluxdl.session
 import fluxdl.transfer
 import fluxdl.util
+import os
 import time
 
 // slot_free reports whether another download may go active right now.
@@ -166,6 +167,11 @@ fn (mut m Manager) notice_locked(text string) {
 		m.notices = m.notices[1..]
 	}
 	m.notices << text
+	if m.log_path != '' {
+		mut file := os.open_file(m.log_path, 'a') or { return }
+		file.write_string('${text}\n') or {}
+		file.close()
+	}
 }
 
 // drain_notices returns and clears the pending notices.
@@ -198,6 +204,10 @@ pub fn (mut m Manager) save_now() {
 	path := m.session_path
 	m.mu.unlock()
 	session.save(path, entries) or { m.notice('autosave failed: ${err.msg()}') }
+	if m.cookie_path != '' {
+		m.http.save_cookies(m.cookie_path) or { m.notice('cookie save failed: ${err.msg()}') }
+	}
+	m.save_server_stats()
 }
 
 // restore_session re-queues the downloads from the aria2-format session file.

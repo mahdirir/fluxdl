@@ -65,28 +65,12 @@ pub fn parse_target(raw string) !Target {
 	return Target{ host: host, user: user, port: port, path: path }
 }
 
-struct Cache {
-mut:
-	data map[string][]u8
-}
-
-fn (mut c Cache) put(key string, value []u8) {
-	c.data[key] = value
-}
-
-fn (c &Cache) get(key string) ?[]u8 {
-	if key in c.data {
-		return c.data[key]
-	}
-	return none
-}
-
 pub struct Fetcher {
-	cache &Cache
+	cache &transfer.BodyCache
 }
 
 pub fn new_fetcher() &Fetcher {
-	return &Fetcher{ cache: &Cache{ data: map[string][]u8{} } }
+	return &Fetcher{ cache: transfer.new_body_cache() }
 }
 
 pub fn (f Fetcher) head(url string) !transfer.Meta {
@@ -100,7 +84,6 @@ pub fn (f Fetcher) head(url string) !transfer.Meta {
 	tmp := os.join_path(os.temp_dir(), 'fluxdl-sftp-${suffix}.bin')
 	batch := os.join_path(os.temp_dir(), 'fluxdl-sftp-${suffix}.batch')
 	defer {
-		os.rm(tmp) or {}
 		os.rm(batch) or {}
 	}
 	os.write_file(batch, 'get "${target.path}" ${tmp}\nquit\n') or {
@@ -123,22 +106,21 @@ pub fn (f Fetcher) head(url string) !transfer.Meta {
 	if !os.exists(tmp) {
 		return error('sftp: no file was downloaded')
 	}
-	data := os.read_file(tmp) or {
-		return error('sftp: cannot read downloaded file')
-	}
-	f.cache.put(url, data.bytes())
-	return transfer.Meta{ length: data.len, ranges: false }
+	// Keep the downloaded file on disk: fetch streams from it instead of
+	// loading the whole body into memory.
+	size := os.file_size(tmp)
+	f.cache.put(url, tmp, size)
+	return transfer.Meta{ length: size, ranges: false }
 }
 
 pub fn (f Fetcher) fetch(url string, seg plan.Segment, path string) !i64 {
-	data := f.cache.get(url) or {
+	cached := f.cache.get(url) or {
 		return error('sftp: no cached body for ${url}')
 	}
-	mut file := os.open_file(path, 'r+b')!
-	defer {
-		file.close()
+	n := transfer.copy_segment(cached.path, seg, path)!
+	if seg.first == 0 && seg.len() == cached.length {
+		mut cache := f.cache
+		cache.drop(url)
 	}
-	file.seek(seg.first, .start)!
-	file.write(data)!
-	return data.len
+	return n
 }

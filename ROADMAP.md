@@ -22,8 +22,10 @@ have caught it being wrong. The two columns that matter are **Proves** and
 M3 delivered the vpm package, the GitHub Page, cancellation tokens, a bounded
 queue, digit validation of untrusted numbers, constant-time token comparison,
 JSON-RPC notifications, session restore, readiness and a stall supervisor.
-Fluxget's Phase 1–4 suites have not been run against this server yet; that is
-the cut-over test in Fluxget's tree, not a claim made here.
+Fluxget's real live cut-over (`rpc/fluxdl_cutover_test.v`, `FLUXDL_BIN=<binary>`) has
+passed against this server: 2/2 green, including a complete HTTP download,
+mirroring, pause/resume/reorder, options, session save, purge and shutdown.
+Its pure `platform/contract_test.v` does not talk to an engine.
 
 ## Milestone 0 — the manager's brain ✅ DONE
 
@@ -70,10 +72,10 @@ furthest an incomplete engine can get is "runs the app's own contract", and
 getting there early means every milestone after it is measured by the app rather
 than by my own tests.
 
-**What "done" does not mean here:** Fluxget's `platform/contract_test.v` has not
-been run against this server in this repo. That is the cut-over test and it
-belongs in Fluxget's tree, where the fake is swapped for us. The list above is
-what makes that test possible, not a claim that it has passed.
+**Cut-over result:** Fluxget's `rpc/fluxdl_cutover_test.v` (the real live test,
+with `FLUXDL_BIN` swapping the fake for this engine) passed 2/2 against a real
+fluxdl daemon. `platform/contract_test.v` is a pure vails test and is not the
+engine cut-over. The list above is what made the live test possible.
 
 ## Milestone 3 — hardening and engine parity ✅ DONE
 
@@ -84,7 +86,7 @@ covers the work that makes fluxdl safe to publish and to run under Fluxget.
 | | |
 |---|---|
 | **Adds** | vpm package with public modules; GitHub Page; cancellation tokens checked between segments; a bounded queue (10,000 rows); digit validation of CLI, RPC-option and HTTP length inputs; constant-time token comparison; notification handling; a user-owned default session path |
-| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 102 tests across fourteen test files; full and resumed 1 MiB downloads are byte-identical |
+| **Proves** | pause and remove signal a worker's token and a removed row is never recreated; `addUri` past the cap returns an error; 367 tests across twenty-eight test files; full and resumed 1 MiB downloads are byte-identical |
 | **Still absent** | nothing from this milestone — session restore, readiness, the notice queue and the remaining protocols arrived in M4–M6 and later passes |
 
 This is the milestone where fluxdl earns its keep: the same tests that prove
@@ -106,14 +108,16 @@ in `torrent/` and wired into `aria2.addTorrent` and `fluxdl torrent`.
 | | |
 |---|---|
 | **Adds** | bencode decoder, metainfo and magnet parsing, tracker announce (compact and dictionary peer lists), handshake/bitfield/request/piece messages, rarest-first ordering, per-piece SHA1 |
-| **Proves** | 102 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
+| **Proves** | 367 tests including bencode, metadata, magnet, big-endian helpers and bitfield membership; every piece is verified before it is written |
 | **Adds since the core pass** | KRPC DHT fallback with transaction matching, BEP 9 ut_metadata for bare magnets, BEP 11 PEX, opt-in seeding over inbound TCP, and size caps on all peer-supplied frames |
-| **Still absent** | uTP and protocol encryption. These are documented non-goals, not silent stalls. |
+| **Added later** | A BEP 29 uTP channel (`-u`, now on vlib `net.utp` behind a socket adapter in `torrent/utp_adapter.v`) and an MSE/PE-style RC4/DH stream (`-e true|prefer`), both behind a `Wire` interface shared with TCP |
+| **Still absent** | Interoperability with stock peers for the non-standard transports (our authenticated MSE and TLS are opt-in protocols both ends must share), and validated third-party uTP interoperability/fairness (`net.utp` states both unvalidated) |
 
-**Security note:** this client parses untrusted data from strangers in the same
-process as the user's files. The open question from the original roadmap is
-still open: a sandbox boundary is needed before this is enabled by default in
-the desktop app.
+**Security note:** this client still parses swarm data in the same process as
+the user's files. The new `sandbox/` module supplies the pure capability checks
+and a `Runner` interface for a child process; `FLUXDL_SANDBOX=1` turns the
+checks on for CLI/RPC torrents, but fluxdl ships no process Runner by design —
+the desktop embedder must supply one before torrent is default-on.
 
 ## Milestone 6 — Metalink, checksums ✅ DONE
 
@@ -136,9 +140,10 @@ Work that followed the original milestone list:
   parallel DHT lookups.
 - **Site** — a feature-focused GitHub Page replacing the milestone display.
 
-Still open outside this repo: Fluxget's cut-over test. Documented non-goals:
-uTP and BitTorrent protocol encryption; OS-level daemon restart belongs to
-Fluxget.
+Fluxget's live cut-over passed (see M2). Documented limits: uTP third-party
+interoperability and congestion fairness are unvalidated upstream (`net.utp`
+scope statement); MSE is obfuscation, not privacy; OS-level scheduling
+belongs to Fluxget though `guard/` offers opt-in restart rules.
 
 ## Milestone 7 — RPC completeness ✅ DONE
 
@@ -157,20 +162,29 @@ sandbox.
 | **Proves** | `rpc_test.v` asserts each method's shape; `getUris` stays one-row-per-source (deliberate difference, see compat note) |
 | **Still absent** | `getPeers` stays `[]` for HTTP; torrent peer rows arrive with the peer-list milestone |
 
-## Milestone 8 — resilience and honesty (in progress)
+## Milestone 8 — resilience and honesty ✅ DONE
 
-Retries, timeouts, throttling and HTTP fidelity — the aria2 options that decide
-whether a slow mirror ruins a queue.
+Retries (`max-tries` and `max-retries`), timeouts, throttling and HTTP fidelity
+— the aria2 options that decide whether a slow mirror ruins a queue. The text
+parsers for config files, input files, parameterized URIs, netrc and Mozilla
+cookies now live in the pure `config` module, with tests that open no file.
 
 | | |
 |---|---|
 | **Adds** | `max-concurrent-downloads` gating (waiting vs active), `max-tries`/`retry-delay` already in the worker, `timeout`/`connect-timeout`/`lowest-speed-limit` plumbed to `net.http` `read_timeout`, per-download and global speed limits, `user-agent`/`referer`/custom `header`, cookie load/save (Mozilla format), `netrc` auth, `http-user`/`http-passwd`/`ftp-user`/`ftp-passwd`, proxy (`all-proxy`/`http-proxy`/`https-proxy`/`ftp-proxy`/`no-proxy` + env) via `net.http` `HttpProxy`, `dry-run`, `remote-time`, per-download `checksum=TYPE=DIGEST`, `--conf` config file, `--log` file, `--save-session-interval` autosave, `on-download-complete`/`on-download-error` event hooks (for AV scan) |
 | **Proves** | network-free tests for option parsing, throttle math, cookie/netrc parsing, parameterized-URI expansion, input-file decoding; live paths stay behind CLI/RPC |
-| **Still absent** | SOCKS proxy, TLS client-cert auth (`certificate`/`private-key`/`ca-certificate` flags) — V `net.http` surface, tracked not silently dropped |
+| **Still absent** | Nothing from this milestone. `socks5://` proxies are accepted by V 0.5.2's `HttpProxy`, and `certificate`/`private-key`/`ca-certificate` are passed to `net.http`'s FetchConfig. |
 
-## Milestone 9 — performance
+## Milestone 9 — performance ✅ DONE
 
 What IDM proved: static splits waste connections; adaptive splits win.
+`split`/`min-split-size`/`max-connection-per-server` resolve into one count,
+`dynamic-segmentation=true` hands non-overlapping pieces to free connections,
+and `plan.rebalance` splits a queued range when more slots are free than ranges.
+`stream-piece-selector` (`default`/`inorder`/`random`/`geom`) orders pieces;
+`uri-selector` (`inorder`/`feedback`/`adaptive`) picks mirrors using a persisted
+`server-stat-if`/`server-stat-of` table; `reuse-uri` lets a retry revisit a
+failed mirror; `disk-cache` buffers small response chunks before a write.
 
 | | |
 |---|---|
@@ -178,15 +192,43 @@ What IDM proved: static splits waste connections; adaptive splits win.
 | **Proves** | segment-rebalance unit tests on pure arithmetic; benchmark before/after on the existing 5,000-download harness |
 | **Still absent** | nothing planned — this milestone is arithmetic and accounting, the kind this repo tests well |
 
-## Milestone 10 — torrent and metalink depth
+## Milestone 10 — torrent and metalink depth ✅ DONE
+
+UDP announces (BEP 15), multi-tracker discovery with `bt-tracker` /
+`bt-exclude-tracker`, BEP 19 web seeds with SHA1 verification, DHT node
+persistence plus `dht-entry-point`, LPD (BEP 14), `bt-max-peers` /
+`bt-request-peer-speed-limit`, seed ratio/time, `select-file` piece subsets,
+piece priorities, saved metadata and `follow-torrent`/`follow-metalink=mem`
+are wired into `torrent.ClientConfig` and the RPC/CLI. Metalink 3 parsing,
+location/language/protocol/os preferences, `metalink-base-uri`, `.sig` save and
+chunk checksum verification complete the document path.
+
+`select-file` now writes real multi-file output (with `index-out` overrides),
+and `bt-prioritize-piece` understands `head=N`, `tail=N`, `N-M` and single
+indices. Env-gated live paths (`FLUXDL_LIVE_URL`, `FLUXDL_LIVE_TORRENT`,
+`FLUXDL_LIVE_MANIFEST`) exercise the real network at ≤1 MiB when explicitly
+enabled; the default `v test` run stays offline.
 
 | | |
 |---|---|
 | **Adds** | UDP tracker, web-seeding (BEP19), multi-tracker (`bt-tracker`/`bt-exclude-tracker`), DHT routing-table persistence (`dht.dat`/`dht6.dat` + `dht-entry-point`), LPD, `bt-max-peers`/`bt-request-peer-speed-limit`, `seed-ratio`/`seed-time`, `select-file`/`index-out` selective download, `bt-prioritize-piece`, `bt-save-metadata`/`bt-load-saved-metadata`/`bt-metadata-only`, `follow-torrent`/`follow-metalink` `mem`, Metalink 3.0 + `metalink-location`/`language`/`protocol`/`os` prefs + chunk-checksum validation mid-download + `.sig` save + `metalink-base-uri` |
 | **Proves** | tracker/parse tests stay offline; swarm tests behind env-gated ≤1 MiB cap like the existing 1 MiB suite |
-| **Still absent** | uTP and protocol encryption — documented non-goals, still need a sandbox boundary before default-on in the desktop app |
+| **Still absent** | Embedder-provided sandbox child policies beyond the built-in canonical re-encoder; stock-peer interoperability for the secure transports |
 
-## Milestone 11 — media and integration
+## Milestone 11 — media and integration ✅ DONE
+
+HLS (`.m3u8`) and DASH (`.mpd`) URLs now resolve to a media `Fetcher` through
+`transports.Registry`: manifests are parsed offline by the pure `media` module,
+variants are chosen by size/bandwidth preferences, segment URLs are resolved and
+appended in order (TS concat and MP4 init + numbered segments), and WebVTT can
+be exported as `.srt`. A bounded segment count and per-segment size cap keep a
+hostile playlist from consuming the disk.
+
+OS-level restart remains Fluxget's job; the pure `scheduler/` module supplies
+priority/category/time-window rules a caller applies. `POST /handoff` is a real
+loopback endpoint with a five-method allowlist; `handoff/` documents and
+enforces the remote-control shape. Hoster/captcha plugins, DRM circumvention,
+site spiders and video-site extractors remain declared non-goals.
 
 | | |
 |---|---|

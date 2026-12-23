@@ -6,6 +6,7 @@
 // multi-connection download needs N independent cursors into one file.
 module transfer
 
+import fluxdl.config
 import fluxdl.plan
 import fluxdl.util
 import encoding.base64
@@ -44,6 +45,22 @@ pub mut:
 	no_proxy    string
 	timeout_sec int
 	speed_limit i64
+	// disk_cache buffers small response chunks before writing them. It is a
+	// byte count; 0 writes each chunk straight to the file.
+	disk_cache int
+	// Mutual TLS and a caller-supplied trust store. Paths are passed straight
+	// to net.http's FetchConfig; empty means the platform trust store and no
+	// client certificate.
+	certificate    string
+	private_key    string
+	ca_certificate string
+	// netrc is parsed once at startup by the caller, so no request reads a
+	// credential file. An explicit http-user always wins over netrc.
+	netrc map[string]config.Auth
+	// live_progress receives every body chunk as it is written. One fetcher
+	// is shared by concurrent downloads, so per-download progress needs one
+	// fetcher per download.
+	live_progress &LiveProgress = unsafe { nil }
 }
 
 // set_conf replaces the fetcher's fidelity knobs.
@@ -125,8 +142,16 @@ fn apply_conf_headers(mut h http.Header, conf FetcherConf, url string) {
 	if conf.referer != '' {
 		h.set(.referer, conf.referer)
 	}
-	if conf.http_user != '' {
-		h.set(.authorization, 'Basic ' + base64.encode_str('${conf.http_user}:${conf.http_passwd}'))
+	mut user := conf.http_user
+	mut passwd := conf.http_passwd
+	if user == '' && conf.netrc.len > 0 {
+		if auth := config.netrc_for(conf.netrc, host_of(url)) {
+			user = auth.login
+			passwd = auth.password
+		}
+	}
+	if user != '' {
+		h.set(.authorization, 'Basic ' + base64.encode_str('${user}:${passwd}'))
 	}
 	for raw in conf.headers {
 		colon := raw.index(':') or { continue }
@@ -196,6 +221,49 @@ fn (f HttpFetcher) cookie_snapshot() map[string]string {
 		f.state.mu.unlock()
 	}
 	return f.state.cookies.clone()
+}
+
+// load_cookies merges a Mozilla cookie file into the jar. The jar is keyed by
+// name only, so domain/path/expiry are parsed for round-tripping but are not
+// enforced here; that limitation is documented rather than hidden.
+pub fn (mut f HttpFetcher) load_cookies(path string) !int {
+	raw := os.read_file(path) or { return error('transfer: cannot read cookie file ${path}') }
+	mut loaded := 0
+	f.state.mu.lock()
+	for c in config.parse_mozilla_cookies(raw) {
+		if c.name != '' {
+			f.state.cookies[c.name] = c.value
+			loaded++
+		}
+	}
+	f.state.mu.unlock()
+	return loaded
+}
+
+// save_cookies writes the jar in Mozilla format. Names are sorted so the same
+// jar always produces the same file, which makes a round trip testable.
+pub fn (f HttpFetcher) save_cookies(path string) !int {
+	jar := f.cookie_snapshot()
+	mut names := []string{}
+	for name in jar.keys() {
+		names << name
+	}
+	names.sort()
+	mut cookies := []config.Cookie{}
+	for name in names {
+		cookies << config.Cookie{
+			domain: '.fluxdl.local'
+			path:   '/'
+			name:   name
+			value:  jar[name]
+		}
+	}
+	tmp := path + '.tmp'
+	os.write_file(tmp, config.encode_mozilla_cookies(cookies)) or {
+		return error('transfer: cannot write cookie file ${tmp}: ${err.msg()}')
+	}
+	os.mv(tmp, path) or { return error('transfer: cannot rename cookie file: ${err.msg()}') }
+	return cookies.len
 }
 
 fn origin_of(url string) !string {
@@ -313,6 +381,9 @@ pub fn (f HttpFetcher) head(url string) !Meta {
 		user_agent:           conf.effective_user_agent()
 		read_timeout:         conf.read_timeout_ns()
 		proxy:                proxy
+		cert:                 conf.certificate
+		cert_key:             conf.private_key
+		verify:               conf.ca_certificate
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)
@@ -359,9 +430,12 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	h.set(.range, seg.range_header())
 	apply_conf_headers(mut h, conf, url)
 	mut w := &ChunkWriter{
-		file:        os.open_file(path, 'r+b')!
-		speed_limit: conf.speed_limit
-		started_ns:  i64(time.sys_mono_now())
+		file:          os.open_file(path, 'r+b')!
+		speed_limit:   conf.speed_limit
+		started_ns:    i64(time.sys_mono_now())
+		cache_limit:   conf.disk_cache
+		base:          seg.first
+		live_progress: conf.live_progress
 	}
 	w.file.seek(seg.first, .start)!
 	defer {
@@ -384,6 +458,9 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 		user_agent:         conf.effective_user_agent()
 		read_timeout:       conf.read_timeout_ns()
 		proxy:              proxy
+		cert:               conf.certificate
+		cert_key:           conf.private_key
+		verify:             conf.ca_certificate
 	)!
 	if cookie := res.header.get_custom('set-cookie') {
 		f.state.store_cookie(cookie)
@@ -391,6 +468,9 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	if res.status_code != 200 && res.status_code != 206 {
 		return error('transfer: HTTP ${res.status_code} for ${seg.range_header()}')
 	}
+	// A cached writer has not written the tail yet; flush before checking the
+	// byte count, or a short final write would look like a short response.
+	w.flush_cache()!
 	// A short segment is a corrupt download, not a success. The output file is
 	// only shrunk when stale, not padded to the planned size, so this byte
 	// count is the check that catches a truncated body.
@@ -472,10 +552,27 @@ fn days_to_unix(y int, m int, d int) i64 {
 // passed through user_ptr.
 struct ChunkWriter {
 mut:
-	file        os.File
-	written     i64
-	speed_limit i64
-	started_ns  i64
+	file          os.File
+	written       i64
+	speed_limit   i64
+	started_ns    i64
+	cache         []u8
+	cache_limit   int
+	flushed       i64
+	base          i64
+	live_progress &LiveProgress = unsafe { nil }
+}
+
+// flush_cache writes buffered bytes at their absolute offset. The cursor is
+// tracked explicitly because a buffered chunk must not move the file handle.
+fn (mut w ChunkWriter) flush_cache() ! {
+	if w.cache.len == 0 {
+		return
+	}
+	w.file.seek(w.base + w.flushed, .start)!
+	w.file.write(w.cache)!
+	w.flushed += w.cache.len
+	w.cache.clear()
 }
 
 fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int) ! {
@@ -483,8 +580,17 @@ fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int)
 		return
 	}
 	mut w := unsafe { &ChunkWriter(request.user_ptr) }
-	w.file.write(chunk)!
+	if w.cache_limit > 0 {
+		w.cache << chunk
+		if w.cache.len >= w.cache_limit {
+			w.flush_cache()!
+		}
+	} else {
+		w.file.write(chunk)!
+		w.flushed += chunk.len
+	}
 	w.written += chunk.len
+	live_add(w.live_progress, i64(chunk.len))
 	// Throttle to speed_limit bytes/sec on average: sleep the difference
 	// between elapsed time and the time the written bytes are allowed.
 	if w.speed_limit > 0 && chunk.len > 0 {
