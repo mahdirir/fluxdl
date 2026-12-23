@@ -321,8 +321,7 @@ fn test_live_progress_follows_finished_segments() {
 	p := scratch('live.bin')
 	mut f := &FakeFetcher{}
 	mut progress := &Progress{}
-	live := new_live_progress()
-	mut lp := live
+	mut live := new_live_progress()
 	n := download('https://example.test/live.bin', 1024, 0, p, Options{
 		connections:   4
 		live_progress: live
@@ -331,21 +330,20 @@ fn test_live_progress_follows_finished_segments() {
 		return
 	}
 	assert n == 1024, 'got ${n}'
-	assert lp.get() == n, 'live ${lp.get()} != written ${n}'
+	assert live.get() == n, 'live ${live.get()} != written ${n}'
 }
 
 fn test_live_progress_does_not_count_a_failed_segment() {
 	p := scratch('live-failed.bin')
 	mut f := &FakeFetcher{ fail_first: true }
 	mut progress := &Progress{}
-	live := new_live_progress()
-	mut lp := live
+	mut live := new_live_progress()
 	download('https://example.test/live-failed.bin', 1024, 0, p, Options{
 		connections:   2
 		live_progress: live
 	}, f, mut progress) or {
 		// Two 512-byte segments: only the successful one may be reported.
-		assert lp.get() == 512, 'live ${lp.get()} should count only the good segment'
+		assert live.get() == 512, 'live ${live.get()} should count only the good segment'
 		return
 	}
 	assert false, 'a failed segment must not look like success'
@@ -354,17 +352,16 @@ fn test_live_progress_does_not_count_a_failed_segment() {
 fn test_chunk_writer_reports_live_progress() {
 	p := scratch('chunk-live.bin')
 	os.write_file(p, '') or { panic(err.msg()) }
-	live := new_live_progress()
-	mut lp := live
+	mut live := new_live_progress()
 	mut w := &ChunkWriter{
 		file:          os.open_file(p, 'r+b')!
 		live_progress: live
 	}
 	req := &http.Request{ user_ptr: voidptr(w) }
 	write_chunk(req, [u8(1), 2, 3], 0, 0, 206) or { panic(err.msg()) }
-	assert lp.get() == 3, 'live ${lp.get()}'
+	assert live.get() == 3, 'live ${live.get()}'
 	write_chunk(req, [u8(4), 5], 0, 0, 206) or { panic(err.msg()) }
-	assert lp.get() == 5, 'live ${lp.get()}'
+	assert live.get() == 5, 'live ${live.get()}'
 	w.file.close()
 }
 
@@ -454,11 +451,12 @@ fn test_segment_log_saves_and_loads() {
 	log.record(0, 9)
 	log.record(10, 19)
 	log.save(path) or { panic(err.msg()) }
-	loaded := load_segment_log(path)
-	mut l := loaded
-	assert l.prefix() == 20, '${l.prefix()}'
+	mut loaded := load_segment_log(path)
+	assert loaded.prefix() == 20, '${loaded.prefix()}'
 	os.write_file(path, 'not-a-range\n5-4\n7-9') or { panic(err.msg()) }
-	after := load_segment_log(path)
-	mut a := after
-	assert a.prefix() == 0, 'malformed and inverted ranges are skipped, and 7-9 is a hole at 0'
+	mut after := load_segment_log(path)
+	assert after.prefix() == 0, 'malformed and inverted ranges are skipped, and 7-9 is a hole at 0'
+	os.write_file(path, '0-9x') or { panic(err.msg()) }
+	mut garbage := load_segment_log(path)
+	assert garbage.prefix() == 0, 'trailing garbage must not parse as a number'
 }

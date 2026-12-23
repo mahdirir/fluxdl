@@ -10,6 +10,7 @@ module transfer
 
 import fluxdl.checksum
 import fluxdl.plan
+import fluxdl.util
 import os
 import sync
 import sync.stdatomic
@@ -162,8 +163,7 @@ fn live_add(p &LiveProgress, n i64) {
 	if p == unsafe { nil } {
 		return
 	}
-	mut lp := p
-	lp.add(n)
+	p.add(n)
 }
 
 // ByteRange is one fully written segment, inclusive at both ends.
@@ -245,18 +245,22 @@ pub fn (mut l SegmentLog) save(path string) ! {
 // is the first run, not an error; a malformed line is skipped like a corrupt
 // session line.
 pub fn load_segment_log(path string) &SegmentLog {
-	log := new_segment_log()
+	mut log := new_segment_log()
 	raw := os.read_file(path) or { return log }
-	mut l := log
 	for line in raw.split_into_lines() {
 		parts := line.trim_space().split('-')
 		if parts.len != 2 {
 			continue
 		}
+		// A control file is untrusted input: String.i64 stops at the first
+		// non-digit, so '9x' would silently become 9.
+		if !util.all_digits(parts[0]) || !util.all_digits(parts[1]) {
+			continue
+		}
 		first := parts[0].i64()
 		last := parts[1].i64()
 		if first >= 0 && last >= first {
-			l.record(first, last)
+			log.record(first, last)
 		}
 	}
 	return log
@@ -267,8 +271,7 @@ fn record_segment(log &SegmentLog, seg plan.Segment) {
 	if log == unsafe { nil } {
 		return
 	}
-	mut l := log
-	l.record(seg.first, seg.last)
+	log.record(seg.first, seg.last)
 }
 
 struct Result {
@@ -332,6 +335,9 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 	// create the same path would each truncate it. Writes at an offset extend
 	// the file, so only shrink a stale file that is longer than the plan:
 	// padding a failed download with zeros would make it look complete.
+	// Writing the destination in place is intentional: a stopped process
+	// leaves a partial file that resume reads back through the SegmentLog
+	// prefix, and completion is only reported after every segment lands.
 	if !os.exists(path) {
 		mut created := os.create(path)!
 		created.close()
