@@ -101,6 +101,10 @@ fn (mut m Manager) completed_now(gid string) i64 {
 		mut live := m.live[gid] or { return d.completed }
 		n := live.get()
 		if n > d.completed {
+			// A retry can add bytes a second time; never report past the total.
+			if d.total > 0 && n > d.total {
+				return d.total
+			}
 			return n
 		}
 	}

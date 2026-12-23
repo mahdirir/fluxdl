@@ -490,6 +490,9 @@ fn test_live_progress_is_visible_and_bypasses_the_cache() {
 	lp.add(200)
 	after := m.handle_payload('{"jsonrpc":"2.0","id":4,"method":"aria2.tellStatus","params":["${gid}"]}')
 	assert any_num_str(field(any_map(result_of(after)), 'completedLength')) == '600', 'live progress must not be cached: ${after}'
+	lp.add(600)
+	clamped := m.handle_payload('{"jsonrpc":"2.0","id":5,"method":"aria2.tellStatus","params":["${gid}"]}')
+	assert any_num_str(field(any_map(result_of(clamped)), 'completedLength')) == '1024', 'live progress is clamped to the total: ${clamped}'
 }
 
 // FloorFetcher refuses any segment that starts before floor. It proves a
