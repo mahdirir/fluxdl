@@ -137,7 +137,18 @@ pub fn (f MediaFetcher) fetch(url string, _ plan.Segment, path string) !i64 {
 				return error('media: cancelled')
 			}
 		}
-		bytes := get(segment.uri, max_segment_bytes) or { return err }
+		at := written
+		if f.live_progress != unsafe { nil } {
+			mut live := f.live_progress
+			live.begin_segment(at, -1)
+		}
+		bytes := get(segment.uri, max_segment_bytes) or {
+			if f.live_progress != unsafe { nil } {
+				mut live := f.live_progress
+				live.end_segment(at, 0, false)
+			}
+			return err
+		}
 		if bytes.len > max_segment_bytes {
 			return error('media: segment exceeds the size cap')
 		}
@@ -147,6 +158,7 @@ pub fn (f MediaFetcher) fetch(url string, _ plan.Segment, path string) !i64 {
 		if f.live_progress != unsafe { nil } {
 			mut live := f.live_progress
 			live.add(i64(bytes.len))
+			live.end_segment(at, i64(bytes.len), true)
 		}
 	}
 	return written

@@ -429,6 +429,13 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	mut h := http.Header{}
 	h.set(.range, seg.range_header())
 	apply_conf_headers(mut h, conf, url)
+	mut cell := &SegmentCell(unsafe { nil })
+	if conf.live_progress != unsafe { nil } {
+		mut lp := conf.live_progress
+		if c := lp.cell_at(seg.first) {
+			cell = c
+		}
+	}
 	mut w := &ChunkWriter{
 		file:          os.open_file(path, 'r+b')!
 		speed_limit:   conf.speed_limit
@@ -436,6 +443,7 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 		cache_limit:   conf.disk_cache
 		base:          seg.first
 		live_progress: conf.live_progress
+		seg_cell:      cell
 	}
 	w.file.seek(seg.first, .start)!
 	defer {
@@ -561,6 +569,9 @@ mut:
 	flushed       i64
 	base          i64
 	live_progress &LiveProgress = unsafe { nil }
+	// seg_cell is this worker's segment in the live view; nil when no view
+	// was attached. Resolved once per fetch, never per chunk.
+	seg_cell &SegmentCell = unsafe { nil }
 }
 
 // flush_cache writes buffered bytes at their absolute offset. The cursor is
@@ -591,6 +602,10 @@ fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int)
 	}
 	w.written += chunk.len
 	live_add(w.live_progress, i64(chunk.len))
+	if w.seg_cell != unsafe { nil } {
+		mut lp := w.live_progress
+		lp.segment_add(w.seg_cell, i64(chunk.len))
+	}
 	// Throttle to speed_limit bytes/sec on average: sleep the difference
 	// between elapsed time and the time the written bytes are allowed.
 	if w.speed_limit > 0 && chunk.len > 0 {
