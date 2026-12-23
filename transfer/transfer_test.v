@@ -365,6 +365,91 @@ fn test_chunk_writer_reports_live_progress() {
 	w.file.close()
 }
 
+fn test_segment_view_reports_every_launched_segment() {
+	p := scratch('segment-view.bin')
+	mut f := &FakeFetcher{}
+	mut progress := &Progress{}
+	mut live := new_live_progress()
+	download('https://example.test/seg.bin', 1024, 0, p, Options{
+		connections:   4
+		live_progress: live
+	}, f, mut progress) or {
+		assert false, err.msg()
+		return
+	}
+	snap := live.snapshot()
+	assert snap.segments_total == 4, '${snap.segments_total}'
+	assert snap.segments_done == 4, '${snap.segments_done}'
+	mut sum := i64(0)
+	mut prev := i64(-1)
+	for seg in snap.segments {
+		assert seg.closed, 'segment ${seg.first} did not close'
+		assert !seg.active, 'segment ${seg.first} still active'
+		assert seg.done == seg.last - seg.first + 1, 'segment ${seg.first}: ${seg.done}'
+		assert seg.first > prev, 'segments are sorted by offset'
+		prev = seg.first
+		sum += seg.done
+	}
+	assert sum == 1024, 'segments add up to the file: ${sum}'
+	assert snap.done == 1024, '${snap.done}'
+}
+
+fn test_segment_view_marks_a_failed_segment_unclosed() {
+	p := scratch('segment-view-fail.bin')
+	mut f := &FakeFetcher{ fail_first: true }
+	mut progress := &Progress{}
+	mut live := new_live_progress()
+	download('https://example.test/segf.bin', 1024, 0, p, Options{
+		connections:   2
+		live_progress: live
+	}, f, mut progress) or {
+		snap := live.snapshot()
+		assert snap.segments_total == 2, '${snap.segments_total}'
+		assert snap.segments_done == 1, 'only the good segment closed: ${snap.segments_done}'
+		mut open := 0
+		for seg in snap.segments {
+			if !seg.closed {
+				open++
+				assert !seg.active, 'a finished worker is no longer active'
+			}
+		}
+		assert open == 1, '${open}'
+		return
+	}
+	assert false, 'a failed segment must not look like success'
+}
+
+fn test_chunk_writer_feeds_its_segment_cell() {
+	p := scratch('chunk-cell.bin')
+	os.write_file(p, '') or { panic(err.msg()) }
+	mut live := new_live_progress()
+	live.begin_segment(0, 9)
+	mut cell := live.cell_at(0) or { panic('segment 0 missing') }
+	mut w := &ChunkWriter{
+		file:          os.open_file(p, 'r+b')!
+		live_progress: live
+		seg_cell:      cell
+	}
+	req := &http.Request{ user_ptr: voidptr(w) }
+	write_chunk(req, [u8(1), 2, 3], 0, 0, 206) or { panic(err.msg()) }
+	mut c := cell
+	assert c.done.load() == 3, '${c.done.load()}'
+	write_chunk(req, [u8(4), 5], 0, 0, 206) or { panic(err.msg()) }
+	assert c.done.load() == 5, '${c.done.load()}'
+	w.file.close()
+}
+
+fn test_live_snapshot_carries_swarm_counters() {
+	mut live := new_live_progress()
+	live.set_peers(7)
+	live.set_seeds(3)
+	live.add_uploaded(4096)
+	snap := live.snapshot()
+	assert snap.peers == 7, '${snap.peers}'
+	assert snap.seeds == 3, '${snap.seeds}'
+	assert snap.uploaded == 4096, '${snap.uploaded}'
+}
+
 fn test_copy_segment_streams_a_range() {
 	dir := os.join_path(os.temp_dir(), 'fluxdl-transfer-test')
 	os.mkdir_all(dir) or {}

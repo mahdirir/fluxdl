@@ -451,6 +451,10 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 			}
 		}
 	}
+	if conf.live_progress != unsafe { nil } {
+		mut live := conf.live_progress
+		live.set_peers(conns.len)
+	}
 	// Sort once by availability and priority: O(n log n) instead of a selection
 	// sort over every piece pair, which matters on a large swarm.
 	order := piece_order(meta.pieces.len, availability, priorities, selected)

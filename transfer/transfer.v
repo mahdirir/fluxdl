@@ -129,19 +129,79 @@ pub fn (mut p Progress) add(n i64) {
 	p.value += n
 }
 
+// SegmentCell is one running segment's live state. The cell is heap
+// allocated once and shared by pointer, so its worker updates the atomics
+// without a lock while a UI reads them.
+@[heap]
+struct SegmentCell {
+mut:
+	first  i64
+	last   i64
+	done   stdatomic.AtomicVal[i64]
+	active stdatomic.AtomicVal[int]
+	closed stdatomic.AtomicVal[int]
+}
+
+fn new_segment_cell(first i64, last i64) &SegmentCell {
+	return &SegmentCell{
+		first:  first
+		last:   last
+		done:   stdatomic.atomic_value[i64](0)
+		active: stdatomic.atomic_value[int](1)
+		closed: stdatomic.atomic_value[int](0)
+	}
+}
+
+// SegmentSnapshot is one segment as a UI sees it: the planned range, the
+// bytes written so far, and whether its worker is still running.
+pub struct SegmentSnapshot {
+pub:
+	first  i64
+	last   i64
+	done   i64
+	active bool
+	closed bool
+}
+
+// LiveSnapshot is one consistent read of a running transfer for a UI.
+// uploaded, peers and seeds stay zero for transports that do not report them.
+pub struct LiveSnapshot {
+pub:
+	done           i64
+	uploaded       i64
+	peers          int
+	seeds          int
+	segments_total int
+	segments_done  int
+	segments       []SegmentSnapshot
+}
+
 // LiveProgress is a thread-safe byte counter for callers that watch a
 // transfer while it runs. Progress stays the plain counter the collecting
 // loop owns; this one is atomic so a UI thread can read it at any time.
+// It also carries the per-segment and swarm state behind LiveSnapshot.
 // It is heap-declared because its address is shared between worker and UI.
 @[heap]
 pub struct LiveProgress {
 mut:
-	done stdatomic.AtomicVal[i64]
+	done          stdatomic.AtomicVal[i64]
+	uploaded      stdatomic.AtomicVal[i64]
+	peers         stdatomic.AtomicVal[int]
+	seeds         stdatomic.AtomicVal[int]
+	segments_done stdatomic.AtomicVal[int]
+	mu            sync.Mutex
+	segments      []&SegmentCell
 }
 
 // new_live_progress creates a zeroed live counter.
 pub fn new_live_progress() &LiveProgress {
-	return &LiveProgress{ done: stdatomic.new_atomic[i64](0) }
+	return &LiveProgress{
+		done:          stdatomic.new_atomic[i64](0)
+		uploaded:      stdatomic.new_atomic[i64](0)
+		peers:         stdatomic.new_atomic[int](0)
+		seeds:         stdatomic.new_atomic[int](0)
+		segments_done: stdatomic.new_atomic[int](0)
+	}
 }
 
 // add records n more bytes. It is safe to call from any worker thread.
@@ -155,6 +215,111 @@ pub fn (mut p LiveProgress) add(n i64) {
 // get returns the bytes recorded so far.
 pub fn (mut p LiveProgress) get() i64 {
 	return p.done.load()
+}
+
+// add_uploaded counts bytes served to other peers, for seeding views.
+pub fn (mut p LiveProgress) add_uploaded(n i64) {
+	if n <= 0 {
+		return
+	}
+	p.uploaded.add(n)
+}
+
+// set_peers records how many peers are connected right now.
+pub fn (mut p LiveProgress) set_peers(peers int) {
+	p.peers.store(peers)
+}
+
+// set_seeds records how many connected peers are seeds.
+pub fn (mut p LiveProgress) set_seeds(seeds int) {
+	p.seeds.store(seeds)
+}
+
+// begin_segment registers one running segment and returns its id. Segments
+// are registered when their worker starts, so the view never shows a range
+// that was planned and then rebalanced away.
+pub fn (mut p LiveProgress) begin_segment(first i64, last i64) int {
+	cell := new_segment_cell(first, last)
+	p.mu.lock()
+	p.segments << cell
+	id := p.segments.len - 1
+	p.mu.unlock()
+	return id
+}
+
+// cell_at finds the cell for a segment starting at `first`. The lookup runs
+// once per fetch, never per chunk.
+fn (mut p LiveProgress) cell_at(first i64) ?&SegmentCell {
+	p.mu.lock()
+	defer {
+		p.mu.unlock()
+	}
+	for cell in p.segments {
+		if cell.first == first && !cell_closed(cell) {
+			return cell
+		}
+	}
+	return none
+}
+
+fn cell_closed(cell &SegmentCell) bool {
+	mut c := cell
+	return c.closed.load() != 0
+}
+
+// segment_add records bytes written by one segment's worker. The caller holds
+// the cell, so this is lock-free.
+fn (mut p LiveProgress) segment_add(cell &SegmentCell, n i64) {
+	if n <= 0 || cell == unsafe { nil } {
+		return
+	}
+	mut c := cell
+	c.done.add(n)
+}
+
+// end_segment closes a segment. A transport that reports no chunks (FTP,
+// SFTP) passes its whole byte count here; one that does (HTTP) already added
+// them and only needs the state change, which `bytes` guards against by
+// being added only when nothing was reported.
+pub fn (mut p LiveProgress) end_segment(first i64, bytes i64, complete bool) {
+	cell := p.cell_at(first) or { return }
+	mut c := cell
+	if complete && bytes > 0 && c.done.load() == 0 {
+		c.done.store(bytes)
+	}
+	c.active.store(0)
+	if complete {
+		c.closed.store(1)
+		p.segments_done.add(1)
+	}
+}
+
+// snapshot returns one consistent view for the UI. It never blocks a worker
+// for longer than the short copy of the segment list.
+pub fn (mut p LiveProgress) snapshot() LiveSnapshot {
+	mut segs := []SegmentSnapshot{}
+	p.mu.lock()
+	for cell in p.segments {
+		mut c := cell
+		segs << SegmentSnapshot{
+			first:  c.first
+			last:   c.last
+			done:   c.done.load()
+			active: c.active.load() != 0
+			closed: c.closed.load() != 0
+		}
+	}
+	p.mu.unlock()
+	segs.sort(a.first < b.first)
+	return LiveSnapshot{
+		done:           p.done.load()
+		uploaded:       p.uploaded.load()
+		peers:          p.peers.load()
+		seeds:          p.seeds.load()
+		segments_total: segs.len
+		segments_done:  p.segments_done.load()
+		segments:       segs
+	}
 }
 
 // live_add feeds n bytes to p when p is set. Keeping the nil check here means
@@ -352,11 +517,23 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		if cancel_requested(opts.cancel) {
 			return error('transfer: cancelled')
 		}
+		if opts.live_progress != unsafe { nil } {
+			mut lp := opts.live_progress
+			lp.begin_segment(segs[0].first, segs[0].last)
+		}
 		n := fetcher.fetch(url, segs[0], path) or {
+			if opts.live_progress != unsafe { nil } {
+				mut lp := opts.live_progress
+				lp.end_segment(segs[0].first, 0, false)
+			}
 			return error('transfer: 1 segment(s) failed: ${err.msg()}')
 		}
 		progress.add(n)
 		live_add(opts.live_progress, n)
+		if opts.live_progress != unsafe { nil } {
+			mut lp := opts.live_progress
+			lp.end_segment(segs[0].first, n, true)
+		}
 		record_segment(opts.segment_log, segs[0])
 		verify_chunks(path, opts.chunk_checks) or { return err }
 		return n
@@ -388,6 +565,10 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 	mut live := 0
 	for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
 		wg.add(1)
+		if opts.live_progress != unsafe { nil } {
+			mut lp := opts.live_progress
+			lp.begin_segment(pending[0].first, pending[0].last)
+		}
 		go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
 		pending = pending[1..]
 		next_slot++
@@ -402,6 +583,10 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 			live_add(opts.live_progress, results[slot].bytes)
 			record_segment(opts.segment_log, results[slot].seg)
 		}
+		if opts.live_progress != unsafe { nil } {
+			mut lp := opts.live_progress
+			lp.end_segment(results[slot].seg.first, results[slot].bytes, results[slot].err == '')
+		}
 		if opts.dynamic_segments && results[slot].err == '' && !cancel_requested(opts.cancel) && pending.len < slots - live {
 			// The pure rebalance turns one remaining range into two when more
 			// slots are free than ranges waiting: the last range would
@@ -410,6 +595,10 @@ pub fn download_with_meta(url string, meta Meta, known i64, done i64, path strin
 		}
 		for pending.len > 0 && live < slots && !cancel_requested(opts.cancel) {
 			wg.add(1)
+			if opts.live_progress != unsafe { nil } {
+				mut lp := opts.live_progress
+				lp.begin_segment(pending[0].first, pending[0].last)
+			}
 			go fetch_one_at(url, path, pending[0], next_slot, fetcher, mut results, finished_ch, wg)
 			pending = pending[1..]
 			next_slot++
