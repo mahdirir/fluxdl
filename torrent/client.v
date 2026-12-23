@@ -3,6 +3,8 @@
 module torrent
 
 import fluxdl.link
+import fluxdl.transfer
+import crypto.sha1
 import os
 
 const peer_id = '-FLUX01-000000000000'
@@ -51,6 +53,15 @@ pub:
 	// tls is opt-in and non-standard: both ends must agree. server_name gives
 	// certificate verification a stable identity for an IP-literal peer.
 	tls TlsWireConfig
+	// live_progress receives each verified piece's bytes as it is written.
+	live_progress &transfer.LiveProgress = unsafe { nil }
+	// cancel stops the download between pieces; the partial file stays for
+	// the next run, which re-verifies nothing and starts the swarm again.
+	cancel &transfer.Cancel = unsafe { nil }
+	// check_existing hashes the pieces already on disk before connecting and
+	// skips the valid ones. A resumed torrent then only fetches what is
+	// missing instead of starting over.
+	check_existing bool
 }
 
 fn connect_peer(peer Peer, info_hash []u8, peer_id string, transport string, encryption string, tls TlsWireConfig) !&Conn {
@@ -311,7 +322,8 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 			}
 			target := os.join_path(parent, parts[parts.len - 1])
 			if !os.exists(target) {
-				os.create(target)!
+				mut created := os.create(target)!
+				created.close()
 			}
 			if os.file_size(target) != file.length {
 				os.truncate(target, u64(file.length))!
@@ -323,10 +335,34 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		}
 	} else {
 		if !os.exists(path) {
-			os.create(path)!
+			mut created := os.create(path)!
+			created.close()
 		}
 		if os.file_size(path) != meta.length {
 			os.truncate(path, u64(meta.length))!
+		}
+	}
+
+	// Resume: hash what is already on disk before touching the swarm. A
+	// complete torrent then needs no peers at all.
+	mut have := []bool{}
+	if conf.check_existing {
+		have = check_existing_pieces(meta, path, multi)
+		mut verified := i64(0)
+		mut complete := true
+		for i, ok in have {
+			if ok {
+				verified += piece_size(meta, i)
+			} else {
+				complete = false
+			}
+		}
+		if verified > 0 && conf.live_progress != unsafe { nil } {
+			mut live := conf.live_progress
+			live.add(verified)
+		}
+		if complete && meta.pieces.len > 0 {
+			return path
 		}
 	}
 
@@ -425,19 +461,33 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 		}
 	}
 	for index in order {
+		if conf.cancel != unsafe { nil } {
+			mut cancel := conf.cancel
+			if cancel.is_stopped() {
+				return error('torrent: cancelled')
+			}
+		}
+		if have.len > 0 && have[index] {
+			continue
+		}
 		mut data := []u8{}
+		mut piece_error := ''
 		for conn in conns {
 			if !conn.has_piece(index) {
 				continue
 			}
-			data = conn.piece(meta, index) or { continue }
+			data = conn.piece(meta, index) or {
+				piece_error = err.msg()
+				continue
+			}
 			break
 		}
 		if data.len == 0 {
 			for seed in meta.web_seeds {
 				scratch_path := os.join_path(os.temp_dir(), 'fluxdl-webseed-${os.getpid()}.bin')
 				if !os.exists(scratch_path) {
-					os.create(scratch_path)!
+					mut created := os.create(scratch_path)!
+					created.close()
 				}
 				if os.file_size(scratch_path) < meta.length {
 					os.truncate(scratch_path, u64(meta.length))!
@@ -450,15 +500,22 @@ pub fn download_with_config(t &Torrent, dir string, conf ClientConfig) !string {
 			}
 		}
 		if data.len == 0 {
+			if piece_error != '' {
+				return error('torrent: no peer or web seed supplied piece ${index} (${piece_error})')
+			}
 			return error('torrent: no peer or web seed supplied piece ${index}')
 		}
 		write_piece(meta, conf, path, multi, index, data) or { return err }
+		if conf.live_progress != unsafe { nil } {
+			mut live := conf.live_progress
+			live.add(i64(data.len))
+		}
 	}
 	return path
 }
 
 fn read_piece(path string, offset int, length int) ![]u8 {
-	mut file := os.open_file(path, 'r')!
+	mut file := os.open_file(path, 'rb')!
 	defer {
 		file.close()
 	}
@@ -492,4 +549,65 @@ fn write_piece(meta &Torrent, conf ClientConfig, root string, multi bool, index 
 		file.write(data[target.piece_offset..end])!
 		file.close()
 	}
+}
+
+// piece_size returns the byte length of one piece; the last one is short.
+fn piece_size(meta &Torrent, index int) i64 {
+	start := i64(index) * meta.piece_length
+	remaining := meta.length - start
+	if remaining <= 0 {
+		return 0
+	}
+	return if remaining > meta.piece_length { meta.piece_length } else { remaining }
+}
+
+// check_existing_pieces hashes every piece already on disk. A missing or short
+// file simply leaves the piece unmarked.
+fn check_existing_pieces(meta &Torrent, root string, multi bool) []bool {
+	mut have := []bool{len: meta.pieces.len}
+	for index in 0 .. meta.pieces.len {
+		data := read_piece_from_disk(meta, root, multi, index) or { continue }
+		if sha1.sum(data).bytestr() == meta.pieces[index] {
+			have[index] = true
+		}
+	}
+	return have
+}
+
+// read_piece_from_disk reads one piece back from the output file(s), in
+// piece_targets order for a multi-file torrent.
+fn read_piece_from_disk(meta &Torrent, root string, multi bool, index int) ![]u8 {
+	length := int(piece_size(meta, index))
+	mut out := []u8{len: length}
+	if !multi {
+		mut file := os.open_file(root, 'rb')!
+		defer {
+			file.close()
+		}
+		n := file.read_from(u64(i64(index) * meta.piece_length), mut out) or { return err }
+		if n != length {
+			return error('torrent: short read for piece ${index}')
+		}
+		return out
+	}
+	for target in piece_targets(meta, index) {
+		path := os.join_path(root, safe_relative(target.path))
+		if !os.exists(path) {
+			return error('torrent: missing file for piece ${index}')
+		}
+		mut file := os.open_file(path, 'rb')!
+		mut buf := []u8{len: int(target.length)}
+		n := file.read_from(u64(target.offset), mut buf) or {
+			file.close()
+			return err
+		}
+		file.close()
+		if n != int(target.length) {
+			return error('torrent: short read for piece ${index}')
+		}
+		for i in 0 .. buf.len {
+			out[target.piece_offset + i] = buf[i]
+		}
+	}
+	return out
 }

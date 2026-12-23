@@ -20,7 +20,7 @@ pub const allowed = [
 	'aria2.tellStatus'
 	'aria2.tellActive'
 	'aria2.remove'
-	'aria2.getNotices',
+	'aria2.getNotices'
 ]
 
 // path is the only HTTP route this module serves.

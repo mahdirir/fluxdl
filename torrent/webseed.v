@@ -29,7 +29,7 @@ pub fn fetch_web_seed(url string, meta &Torrent, index int, path string) !i64 {
 	n := fetcher.fetch(url, seg, path) or {
 		return error('torrent: web seed failed: ${err.msg()}')
 	}
-	mut file := os.open_file(path, 'r') or { return error('torrent: cannot read web seed output') }
+	mut file := os.open_file(path, 'rb') or { return error('torrent: cannot read web seed output') }
 	defer {
 		file.close()
 	}

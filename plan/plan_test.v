@@ -173,7 +173,7 @@ fn test_rebalance_splits_the_largest_live_segment() {
 	segs := [
 		Segment{ index: 0, first: 0, last: 199 }
 		Segment{ index: 1, first: 200, last: 299 }
-		Segment{ index: 2, first: 300, last: 399 },
+		Segment{ index: 2, first: 300, last: 399 }
 	]
 	mut done := [false, false, true]
 	next := rebalance(segs, done, 4, 0)
@@ -188,7 +188,7 @@ fn test_rebalance_splits_the_largest_live_segment() {
 fn test_rebalance_never_exceeds_the_connection_cap() {
 	segs := [
 		Segment{ index: 0, first: 0, last: 999 }
-		Segment{ index: 1, first: 1000, last: 1999 },
+		Segment{ index: 1, first: 1000, last: 1999 }
 	]
 	mut done := [false, false]
 	assert rebalance(segs, done, 2, 0).len == 2, 'at the cap there is no free slot to fill'
@@ -204,7 +204,7 @@ fn test_rebalance_keeps_both_halves_above_the_minimum_size() {
 fn test_rebalance_drops_a_finished_segment_without_leaving_a_gap() {
 	segs := [
 		Segment{ index: 0, first: 0, last: 99 }
-		Segment{ index: 1, first: 100, last: 199 },
+		Segment{ index: 1, first: 100, last: 199 }
 	]
 	mut done := [true, false]
 	next := rebalance(segs, done, 1, 0)

@@ -66,7 +66,7 @@ fn seed_peer(socket &net.TcpConn, meta &Torrent, path string, mut counter &SeedC
 	send(socket, 5, bits) or { return }
 	send(socket, 1, []) or { return }
 
-	mut file := os.open_file(path, 'r') or { return }
+	mut file := os.open_file(path, 'rb') or { return }
 	defer {
 		file.close()
 	}

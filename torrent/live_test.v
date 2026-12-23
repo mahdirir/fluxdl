@@ -18,7 +18,7 @@ fn live_read_capped(path string) ![]u8 {
 	if size <= 0 || size > live_torrent_cap {
 		return error('torrent live: ${path} is ${size} bytes, expected 1..${live_torrent_cap}')
 	}
-	mut file := os.open_file(path, 'r') or {
+	mut file := os.open_file(path, 'rb') or {
 		return error('torrent live: cannot open ${path}: ${err.msg()}')
 	}
 	defer {

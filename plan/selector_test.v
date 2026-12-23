@@ -28,7 +28,7 @@ fn test_random_selector_is_reproducible_from_its_seed() {
 fn test_server_stats_round_trip_and_skip_bad_rows() {
 	stats := [
 		ServerStat{ uri: 'https://b/f', successes: 9, failures: 1, bytes: 500, rtt_ns: 20 }
-		ServerStat{ uri: 'https://a/f', successes: 3, failures: 0, bytes: 100, rtt_ns: 10 },
+		ServerStat{ uri: 'https://a/f', successes: 3, failures: 0, bytes: 100, rtt_ns: 10 }
 	]
 	raw := encode_server_stats(stats)
 	assert raw.starts_with('https://a/f\t3\t0\t100\t10\n'), raw

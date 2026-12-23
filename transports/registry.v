@@ -71,7 +71,8 @@ pub fn (r &Registry) fetcher_for(url string) ?&transfer.Fetcher {
 	colon := url.index('://') or { return none }
 	scheme := url[..colon].to_lower()
 	if scheme in r.factories {
-		return r.factories[scheme]()
+		factory := r.factories[scheme] or { return none }
+		return factory()
 	}
 	return none
 }

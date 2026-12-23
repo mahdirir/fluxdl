@@ -7,7 +7,7 @@ fn cats() []Category {
 	return [
 		Category{ name: 'bulk', priority: 0, max_concurrent: 2 }
 		Category{ name: 'video', priority: 10, max_concurrent: 1 }
-		Category{ name: 'music', priority: 5 },
+		Category{ name: 'music', priority: 5 }
 	]
 }
 
@@ -48,7 +48,7 @@ fn test_cap_for_second_picks_the_first_matching_rule() {
 	rules := [
 		WindowRule{ window: TimeWindow{ start: 79200, end: 21600 }, max_concurrent: 0 }
 		WindowRule{ window: TimeWindow{ start: 21600, end: 79200 }, max_concurrent: 8 }
-		WindowRule{ window: TimeWindow{ start: 0, end: 86399 }, max_concurrent: 4 },
+		WindowRule{ window: TimeWindow{ start: 0, end: 86399 }, max_concurrent: 4 }
 	]
 	assert cap_for_second(rules, 80000, 5) == 0, 'a night gate closed with cap 0'
 	assert cap_for_second(rules, 100, 5) == 0, 'wrap matches after midnight'
@@ -79,7 +79,7 @@ fn test_order_by_priority_is_descending_stable_and_pure() {
 		c('vip', 'video', 0, 1)
 		c('second', 'bulk', 0, 2)
 		c('boosted', 'bulk', 5, 3)
-		c('late', 'music', -9, 4),
+		c('late', 'music', -9, 4)
 	]
 	ordered := order_by_priority(input, list)
 	assert ordered.len == input.len, 'no rows lost'
@@ -99,7 +99,7 @@ fn test_admit_respects_global_and_category_caps() {
 		c('v2', 'video', 0, 1)
 		c('b1', 'bulk', 0, 2)
 		c('b2', 'bulk', 0, 3)
-		c('b3', 'bulk', 0, 4),
+		c('b3', 'bulk', 0, 4)
 	]
 	decision := admit(inputs, list, [], 0, 4)
 	assert decision.start.len == 3, 'video 1 + bulk 2 fit under a global cap of 4: ${decision.start}'
@@ -113,7 +113,7 @@ fn test_admit_holds_not_ready_rows_without_losing_them() {
 	list := cats()
 	inputs := [
 		Candidate{ gid: 'paused', category: 'bulk', priority: 9, seq: 0, ready: false }
-		c('live', 'bulk', 0, 1),
+		c('live', 'bulk', 0, 1)
 	]
 	decision := admit(inputs, list, [], 0, 5)
 	assert decision.start == ['live'], 'the paused row is skipped: ${decision.start}'
@@ -125,7 +125,7 @@ fn test_admit_time_window_gate_closes_and_reopens() {
 	inputs := [c('a', 'bulk', 0, 0), c('b', 'music', 0, 1)]
 	rules := [
 		WindowRule{ window: TimeWindow{ start: 79200, end: 21600 }, max_concurrent: 0 }
-		WindowRule{ window: TimeWindow{ start: 21600, end: 79200 }, max_concurrent: 3 },
+		WindowRule{ window: TimeWindow{ start: 21600, end: 79200 }, max_concurrent: 3 }
 	]
 	night := admit(inputs, list, rules, 80000, 4)
 	assert night.start.len == 0, 'a closed gate starts nothing: ${night.start}'

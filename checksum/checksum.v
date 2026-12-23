@@ -31,7 +31,7 @@ pub fn hash_bytes(data []u8, algo string) !string {
 // hash_file streams a completed download through the digest in 64 KiB chunks.
 // A 4 GiB file must not become a 4 GiB string just to be verified.
 pub fn hash_file(path string, algo string) !string {
-	mut file := os.open_file(path, 'r')!
+	mut file := os.open_file(path, 'rb')!
 	defer {
 		file.close()
 	}

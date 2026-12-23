@@ -190,6 +190,7 @@ socket; the wire lives behind the `Fetcher` interface.
 | `Options` | `{ connections, min_segment, cancel &Cancel }` per-download knobs |
 | `Cancel`, `new_cancel()` | shared stop flag; `stop()`, `is_stopped()` |
 | `Progress` | `{ value }` byte counter; `add(n)` |
+| `LiveProgress`, `new_live_progress()` | atomic byte counter for a UI thread; `add(n)`, `get()` |
 | `HttpFetcher`, `new_http_fetcher()` | HTTP(S) transport with cookies and robots rules |
 | `HttpState` | cookie jar and robots cache shared by one fetcher's downloads |
 | `FetcherConf` | headers, auth, proxy (`http://` or `socks5://`), timeouts, speed limit, disk cache and mutual-TLS paths |
@@ -235,6 +236,21 @@ call** wrote, not the file size — add the resume offset for completed bytes.
 `Cancel` is a lock-free stop flag checked between segments; pause and remove
 call `stop()`. `Progress.value` is written only by the collecting loop, so no
 lock is needed, and the CLI and the daemon print the same number.
+
+`LiveProgress` is the counter for a caller that reads while the transfer runs:
+an atomic `i64` with `add`/`get`, heap-declared because worker and UI share it.
+Two sinks feed it, and a caller sets exactly one of them:
+
+- `FetcherConf.live_progress` on an `HttpFetcher` receives every body chunk as
+  it is written (the smooth path). A fetcher is shared by concurrent downloads,
+  so per-download progress needs one fetcher per download.
+- `transfer.Options.live_progress` receives finished segment bytes for
+  transports that do not report chunks themselves.
+
+Setting both to the same object double-counts every byte. `MediaFetcher` has
+its own `live_progress` and `cancel` fields (per appended segment, between
+segments), and `torrent.ClientConfig` has `live_progress` (per verified piece)
+and `cancel` (between pieces).
 
 ### `HttpFetcher` — the HTTP transport
 
@@ -423,7 +439,7 @@ The parsers are pure; `MediaFetcher` is the network implementation behind a
 | `dash_segments(rep) []MediaSegment` | expand `$Number$`/`$Bandwidth$` templates |
 | `resolve_url(base, reference) string` | absolute/relative/protocol-relative joining |
 | `vtt_to_srt(raw string) string` | WebVTT to SubRip export |
-| `MediaFetcher` / `new_media_fetcher()` | `transfer.Fetcher` that appends segments into one output file |
+| `MediaFetcher` / `new_media_fetcher()` | `transfer.Fetcher` that appends segments into one output file; `live_progress` and `cancel` fields |
 
 Segment counts and per-segment sizes are bounded; a hostile manifest cannot
 turn one URL into unbounded disk use. Variant/audio/subtitle selection is by
@@ -632,7 +648,7 @@ when its SHA1 equals the magnet's info hash.
 | `resolve_magnet(magnet &Torrent) !&Torrent` | tracker → DHT → `ut_metadata` into a full `Torrent` |
 | `download(t &Torrent, dir string) !string` | fetch a torrent, return the completed file path |
 | `seed(meta &Torrent, dir string, port int) !` | serve completed pieces to inbound peers; blocks |
-| `ClientConfig` | `{ trackers, exclude_trackers, max_peers, request_speed_limit, selected, priorities, save_metadata, load_metadata, metadata_only, dht_data, dht_entry_points, lpd }` |
+| `ClientConfig` | `{ trackers, exclude_trackers, max_peers, request_speed_limit, selected, priorities, save_metadata, load_metadata, metadata_only, dht_data, dht_entry_points, lpd, live_progress, cancel, check_existing }` |
 | `download_with_config(t, dir, ClientConfig) !string` | the same path with multi-tracker, peer caps, piece subset/priority and metadata options |
 | `piece_order(count, availability, priorities, selected) []int` | pure priority-first then rarest-first order |
 | `pieces_for_files(t, file_indices) []int` | aria2 1-based `select-file` → overlapping pieces |

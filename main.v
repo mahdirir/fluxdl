@@ -359,13 +359,30 @@ fn cmd_download(args []string, conf_path string) {
 		println('${path}: already complete (${done} bytes)')
 		return
 	}
+	// Completed ranges survive a previous run in a control file. A multi-
+	// connection partial file has holes, so its size is not a safe offset;
+	// the contiguous prefix of recorded ranges is.
+	control := path + '.fluxdl-ranges'
+	mut log := transfer.load_segment_log(control)
+	prefix := log.prefix()
+	resume := if meta.ranges && connections > 1 { prefix } else { done }
+	if resume == 0 && done > 0 {
+		eprintln('fluxdl: restarting ${path}: no verified resume offset')
+	}
 	mut progress := &transfer.Progress{}
-	n := transfer.download_with_meta(url, meta, meta.length, done, path, transfer.Options{
+	n := transfer.download_with_meta(url, meta, meta.length, resume, path, transfer.Options{
 		connections: connections
 		min_segment: min_segment
+		segment_log: log
 	}, fetcher, mut progress) or {
+		log.save(control) or {}
 		eprintln('fluxdl: ${err.msg()}')
 		exit(1)
+	}
+	if resume + n >= meta.length {
+		os.rm(control) or {}
+	} else {
+		log.save(control) or {}
 	}
 	println('${path}: ${progress.value} of ${meta.length} bytes (${n} fetched this run)')
 }

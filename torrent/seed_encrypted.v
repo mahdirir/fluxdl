@@ -45,7 +45,7 @@ fn seed_peer_encrypted(mut c Conn, meta &Torrent, path string, mut counter &Seed
 	c.send_message(5, bits) or { return }
 	c.send_message(1, []) or { return }
 
-	mut file := os.open_file(path, 'r') or { return }
+	mut file := os.open_file(path, 'rb') or { return }
 	defer {
 		file.close()
 	}

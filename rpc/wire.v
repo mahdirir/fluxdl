@@ -286,48 +286,90 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 		'aria2.pause', 'aria2.unpause', 'aria2.forcePause' {
 			gid := any_str(field_from(p, 0))
 			m.mu.lock()
-			defer {
-				m.mu.unlock()
-			}
 			if gid !in m.downloads {
+				m.mu.unlock()
 				return 'null', -32000, 'GID not found'
 			}
 			mut d := m.downloads[gid]
-			d.status = if method in ['aria2.pause', 'aria2.forcePause'] {
-				'paused'
-			} else {
-				'active'
+			pausing := method == 'aria2.pause' || method == 'aria2.forcePause'
+			mut restart := false
+			if pausing {
+				d.status = 'paused'
+				if gid in m.cancels {
+					mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+					cancel.stop()
+				}
+			} else if d.status == 'paused' || d.status == 'waiting' {
+				// Pause stopped the worker's token; a restart needs a fresh
+				// one. Without a free slot the row waits for the supervisor
+				// instead of starting over the cap.
+				mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+				if cancel.is_stopped() {
+					m.cancels[gid] = transfer.new_cancel()
+				}
+				if m.active_count_locked() < m.max_concurrent_locked() {
+					d.status = 'active'
+					restart = true
+				} else {
+					d.status = 'waiting'
+				}
 			}
 			d.version++
 			m.queue_version++
 			m.downloads[gid] = d
-			if d.status == 'paused' && gid in m.cancels {
-				(m.cancels[gid] or { transfer.new_cancel() }).stop()
+			m.mu.unlock()
+			if restart && m.auto_start {
+				go m.run(gid)
 			}
 			return json2.encode(gid), 0, ''
 		}
 		'aria2.pauseAll', 'aria2.unpauseAll', 'aria2.forcePauseAll' {
 			m.mu.lock()
-			defer {
-				m.mu.unlock()
-			}
-			new_status := if method == 'aria2.pauseAll' || method == 'aria2.forcePauseAll' {
-				'paused'
+			pausing := method == 'aria2.pauseAll' || method == 'aria2.forcePauseAll'
+			mut to_start := []string{}
+			if pausing {
+				for gid in m.order {
+					mut d := m.downloads[gid]
+					if d.status in ['active', 'waiting', 'paused'] {
+						d.status = 'paused'
+						d.version++
+						m.downloads[gid] = d
+						if gid in m.cancels {
+							mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+							cancel.stop()
+						}
+					}
+				}
 			} else {
-				'active'
-			}
-			for gid in m.order {
-				mut d := m.downloads[gid]
-				if d.status in ['active', 'paused'] {
-					d.status = new_status
+				mut slots := m.active_count_locked()
+				cap := m.max_concurrent_locked()
+				for gid in m.order {
+					mut d := m.downloads[gid]
+					if d.status != 'paused' {
+						continue
+					}
+					mut cancel := m.cancels[gid] or { transfer.new_cancel() }
+					if cancel.is_stopped() {
+						m.cancels[gid] = transfer.new_cancel()
+					}
+					if slots < cap {
+						slots++
+						d.status = 'active'
+						to_start << gid
+					} else {
+						d.status = 'waiting'
+					}
 					d.version++
 					m.downloads[gid] = d
-					if new_status == 'paused' && gid in m.cancels {
-						(m.cancels[gid] or { transfer.new_cancel() }).stop()
-					}
 				}
 			}
 			m.queue_version++
+			m.mu.unlock()
+			if m.auto_start {
+				for gid in to_start {
+					go m.run(gid)
+				}
+			}
 			return '"OK"', 0, ''
 		}
 		'aria2.remove', 'aria2.forceRemove', 'aria2.removeDownloadResult' {
@@ -352,6 +394,8 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 				m.downloads.delete(gid)
 				m.status_cache.delete(gid)
 				m.cancels.delete(gid)
+				m.live.delete(gid)
+				m.logs.delete(gid)
 			}
 			return json2.encode(gid), 0, ''
 		}
@@ -386,7 +430,7 @@ fn (mut m Manager) dispatch(method string, p []json2.Any) (string, int, string) 
 					'index':           '1'
 					'path':            d.path
 					'length':          d.total.str()
-					'completedLength': d.completed.str()
+					'completedLength': m.completed_now(gid).str()
 					'selected':        'true'
 					'uris':            json2.Any([]json2.Any{})
 				})

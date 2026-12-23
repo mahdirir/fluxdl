@@ -187,7 +187,7 @@ fn test_command_refuses_shell_interpreters() {
 		['cmd.exe', '/c', 'dir']
 		['C:\\Windows\\System32\\cmd.exe', 'dir']
 		['/bin/sh', '-c', 'echo hi']
-		['powershell.exe', '-Command', 'Write-Output hi'],
+		['powershell.exe', '-Command', 'Write-Output hi']
 	] {
 		assert command_error(argv) == 'guard: shell command is not allowed', '${argv}'
 	}

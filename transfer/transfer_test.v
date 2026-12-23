@@ -316,3 +316,149 @@ fn test_a_failed_transfer_does_not_leave_a_full_size_file() {
 	}
 	assert false, 'a failed segment must not look like success'
 }
+
+fn test_live_progress_follows_finished_segments() {
+	p := scratch('live.bin')
+	mut f := &FakeFetcher{}
+	mut progress := &Progress{}
+	live := new_live_progress()
+	mut lp := live
+	n := download('https://example.test/live.bin', 1024, 0, p, Options{
+		connections:   4
+		live_progress: live
+	}, f, mut progress) or {
+		assert false, err.msg()
+		return
+	}
+	assert n == 1024, 'got ${n}'
+	assert lp.get() == n, 'live ${lp.get()} != written ${n}'
+}
+
+fn test_live_progress_does_not_count_a_failed_segment() {
+	p := scratch('live-failed.bin')
+	mut f := &FakeFetcher{ fail_first: true }
+	mut progress := &Progress{}
+	live := new_live_progress()
+	mut lp := live
+	download('https://example.test/live-failed.bin', 1024, 0, p, Options{
+		connections:   2
+		live_progress: live
+	}, f, mut progress) or {
+		// Two 512-byte segments: only the successful one may be reported.
+		assert lp.get() == 512, 'live ${lp.get()} should count only the good segment'
+		return
+	}
+	assert false, 'a failed segment must not look like success'
+}
+
+fn test_chunk_writer_reports_live_progress() {
+	p := scratch('chunk-live.bin')
+	os.write_file(p, '') or { panic(err.msg()) }
+	live := new_live_progress()
+	mut lp := live
+	mut w := &ChunkWriter{
+		file:          os.open_file(p, 'r+b')!
+		live_progress: live
+	}
+	req := &http.Request{ user_ptr: voidptr(w) }
+	write_chunk(req, [u8(1), 2, 3], 0, 0, 206) or { panic(err.msg()) }
+	assert lp.get() == 3, 'live ${lp.get()}'
+	write_chunk(req, [u8(4), 5], 0, 0, 206) or { panic(err.msg()) }
+	assert lp.get() == 5, 'live ${lp.get()}'
+	w.file.close()
+}
+
+fn test_copy_segment_streams_a_range() {
+	dir := os.join_path(os.temp_dir(), 'fluxdl-transfer-test')
+	os.mkdir_all(dir) or {}
+	src := os.join_path(dir, 'cache-src.bin')
+	dst := os.join_path(dir, 'cache-dst.bin')
+	os.write_file_array(src, [u8(0), 1, 2, 3, 4, 5, 6, 7]) or { panic(err.msg()) }
+	os.write_file_array(dst, []u8{len: 8}) or { panic(err.msg()) }
+	seg := plan.Segment{
+		index: 0
+		first: 2
+		last:  5
+	}
+	n := copy_segment(src, seg, dst) or { panic(err.msg()) }
+	assert n == 4, '${n}'
+	got := os.read_bytes(dst) or { panic(err.msg()) }
+	assert got[2] == 2 && got[5] == 5, '${got}'
+}
+
+fn test_body_cache_replaces_and_drops_files() {
+	dir := os.join_path(os.temp_dir(), 'fluxdl-transfer-test')
+	os.mkdir_all(dir) or {}
+	first := os.join_path(dir, 'body-1.bin')
+	second := os.join_path(dir, 'body-2.bin')
+	os.write_file(first, 'one') or { panic(err.msg()) }
+	os.write_file(second, 'two') or { panic(err.msg()) }
+	mut cache := new_body_cache()
+	cache.put('u', first, 3)
+	assert (cache.get('u') or { CachedBody{} }).path == first
+	cache.put('u', second, 3)
+	assert !os.exists(first), 'replacing a body deletes the old file'
+	assert (cache.get('u') or { CachedBody{} }).path == second
+	cache.drop('u')
+	assert !os.exists(second), 'dropping a body deletes its file'
+	assert cache.get('u') == none
+}
+
+fn test_contiguous_prefix() {
+	assert contiguous_prefix([]) == 0
+	assert contiguous_prefix([ByteRange{ first: 0, last: 9 }]) == 10
+	assert contiguous_prefix([ByteRange{ first: 20, last: 29 }, ByteRange{ first: 0, last: 9 }]) == 10
+	assert contiguous_prefix([ByteRange{ first: 0, last: 9 }, ByteRange{ first: 10, last: 19 }]) == 20
+	assert contiguous_prefix([ByteRange{ first: 5, last: 9 }]) == 0
+}
+
+fn test_segment_log_records_completed_ranges() {
+	p := scratch('logged.bin')
+	mut f := &FakeFetcher{}
+	mut progress := &Progress{}
+	mut log := new_segment_log()
+	n := download('https://example.test/logged.bin', 1024, 0, p, Options{
+		connections: 4
+		segment_log: log
+	}, f, mut progress) or {
+		assert false, err.msg()
+		return
+	}
+	assert n == 1024, '${n}'
+	assert log.prefix() == n, 'prefix ${log.prefix()} != ${n}'
+}
+
+fn test_segment_log_leaves_a_hole_after_a_failure() {
+	p := scratch('logged-fail.bin')
+	mut f := &FakeFetcher{ fail_first: true }
+	mut progress := &Progress{}
+	mut log := new_segment_log()
+	download('https://example.test/logged-fail.bin', 1024, 0, p, Options{
+		connections: 2
+		segment_log: log
+	}, f, mut progress) or {
+		// Segment 0 failed; segment 1 (512..1023) may have completed, but the
+		// prefix stops at the hole.
+		assert log.prefix() == 0, 'prefix ${log.prefix()}'
+		return
+	}
+	assert false, 'a failed segment must not look like success'
+}
+
+fn test_segment_log_saves_and_loads() {
+	dir := os.join_path(os.temp_dir(), 'fluxdl-transfer-test')
+	os.mkdir_all(dir) or {}
+	path := os.join_path(dir, 'ranges.ctl')
+	os.rm(path) or {}
+	mut log := new_segment_log()
+	log.record(0, 9)
+	log.record(10, 19)
+	log.save(path) or { panic(err.msg()) }
+	loaded := load_segment_log(path)
+	mut l := loaded
+	assert l.prefix() == 20, '${l.prefix()}'
+	os.write_file(path, 'not-a-range\n5-4\n7-9') or { panic(err.msg()) }
+	after := load_segment_log(path)
+	mut a := after
+	assert a.prefix() == 0, 'malformed and inverted ranges are skipped, and 7-9 is a hole at 0'
+}

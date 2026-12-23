@@ -198,6 +198,20 @@ fn (mut m Manager) add(uris []string, opts map[string]string) !string {
 	return gid
 }
 
+// segment_log returns the per-gid range log, creating it on first use.
+fn (mut m Manager) segment_log(gid string) &transfer.SegmentLog {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if gid in m.logs {
+		return m.logs[gid] or { transfer.new_segment_log() }
+	}
+	log := transfer.new_segment_log()
+	m.logs[gid] = log
+	return log
+}
+
 fn (mut m Manager) run(gid string) {
 	// Concurrency gate: aria2's max-concurrent-downloads bounds how many
 	// rows are active at once. A row started past the cap stays waiting;
@@ -397,6 +411,15 @@ fn (mut m Manager) run(gid string) {
 	retries := util.int_or(retry_opt, 0)
 	delay_ms := util.i64_or(delay_opt, 1000)
 	fetch_start := i64(time.sys_mono_now())
+	live := transfer.new_live_progress()
+	log := m.segment_log(gid)
+	mut lp := log
+	done := lp.prefix()
+	mut lv := live
+	lv.add(done)
+	m.mu.lock()
+	m.live[gid] = live
+	m.mu.unlock()
 	opts := transfer.Options{
 		connections:      conn
 		min_segment:      min_seg
@@ -405,6 +428,8 @@ fn (mut m Manager) run(gid string) {
 		stream_selector:  stream_selector
 		chunk_checks:     chunk_checks
 		cancel:           cancel
+		live_progress:    live
+		segment_log:      log
 		timeout_sec:      http_conf.timeout_sec
 		speed_limit:      http_conf.speed_limit
 		user_agent:       http_conf.user_agent
@@ -421,7 +446,7 @@ fn (mut m Manager) run(gid string) {
 			return
 		}
 		mut progress := &transfer.Progress{}
-		transfer.download_with_meta(chosen, meta, meta.length, 0, path, opts, chosen_fetcher, mut progress) or {
+		transfer.download_with_meta(chosen, meta, meta.length, done, path, opts, chosen_fetcher, mut progress) or {
 			m.notice('attempt ${attempt + 1} for ${gid} failed: ${err.msg()}')
 			if attempt == retries {
 				if !cancel.is_stopped() {

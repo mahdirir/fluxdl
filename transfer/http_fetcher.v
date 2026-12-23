@@ -57,6 +57,10 @@ pub mut:
 	// netrc is parsed once at startup by the caller, so no request reads a
 	// credential file. An explicit http-user always wins over netrc.
 	netrc map[string]config.Auth
+	// live_progress receives every body chunk as it is written. One fetcher
+	// is shared by concurrent downloads, so per-download progress needs one
+	// fetcher per download.
+	live_progress &LiveProgress = unsafe { nil }
 }
 
 // set_conf replaces the fetcher's fidelity knobs.
@@ -426,11 +430,12 @@ pub fn (f HttpFetcher) fetch(url string, seg plan.Segment, path string) !i64 {
 	h.set(.range, seg.range_header())
 	apply_conf_headers(mut h, conf, url)
 	mut w := &ChunkWriter{
-		file:        os.open_file(path, 'r+b')!
-		speed_limit: conf.speed_limit
-		started_ns:  i64(time.sys_mono_now())
-		cache_limit: conf.disk_cache
-		base:        seg.first
+		file:          os.open_file(path, 'r+b')!
+		speed_limit:   conf.speed_limit
+		started_ns:    i64(time.sys_mono_now())
+		cache_limit:   conf.disk_cache
+		base:          seg.first
+		live_progress: conf.live_progress
 	}
 	w.file.seek(seg.first, .start)!
 	defer {
@@ -547,14 +552,15 @@ fn days_to_unix(y int, m int, d int) i64 {
 // passed through user_ptr.
 struct ChunkWriter {
 mut:
-	file        os.File
-	written     i64
-	speed_limit i64
-	started_ns  i64
-	cache       []u8
-	cache_limit int
-	flushed     i64
-	base        i64
+	file          os.File
+	written       i64
+	speed_limit   i64
+	started_ns    i64
+	cache         []u8
+	cache_limit   int
+	flushed       i64
+	base          i64
+	live_progress &LiveProgress = unsafe { nil }
 }
 
 // flush_cache writes buffered bytes at their absolute offset. The cursor is
@@ -584,6 +590,7 @@ fn write_chunk(request &http.Request, chunk []u8, _ u64, _ u64, status_code int)
 		w.flushed += chunk.len
 	}
 	w.written += chunk.len
+	live_add(w.live_progress, i64(chunk.len))
 	// Throttle to speed_limit bytes/sec on average: sleep the difference
 	// between elapsed time and the time the written bytes are allowed.
 	if w.speed_limit > 0 && chunk.len > 0 {

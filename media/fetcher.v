@@ -17,6 +17,11 @@ const max_segments = 10000
 pub struct MediaFetcher {
 pub mut:
 	preferences Preferences
+	// live_progress reports each appended segment, so a UI shows a media
+	// download moving instead of jumping from zero to done.
+	live_progress &transfer.LiveProgress = unsafe { nil }
+	// cancel stops the assembly between segments.
+	cancel &transfer.Cancel = unsafe { nil }
 }
 
 pub fn new_media_fetcher() &MediaFetcher {
@@ -126,6 +131,12 @@ pub fn (f MediaFetcher) fetch(url string, _ plan.Segment, path string) !i64 {
 	file.seek(0, .start)!
 	mut written := i64(0)
 	for segment in segments {
+		if f.cancel != unsafe { nil } {
+			mut cancel := f.cancel
+			if cancel.is_stopped() {
+				return error('media: cancelled')
+			}
+		}
 		bytes := get(segment.uri, max_segment_bytes) or { return err }
 		if bytes.len > max_segment_bytes {
 			return error('media: segment exceeds the size cap')
@@ -133,6 +144,10 @@ pub fn (f MediaFetcher) fetch(url string, _ plan.Segment, path string) !i64 {
 		file.seek(0, .end)!
 		file.write(bytes) or { return error('media: cannot write segment') }
 		written += bytes.len
+		if f.live_progress != unsafe { nil } {
+			mut live := f.live_progress
+			live.add(i64(bytes.len))
+		}
 	}
 	return written
 }

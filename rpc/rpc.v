@@ -87,9 +87,14 @@ pub mut:
 	row_lists    map[string]RowsCache
 	responses    map[string]ResponseCache
 	cancels      map[string]&transfer.Cancel
-	notices      []string
-	started_at   map[string]i64
-	ready        bool
+	// live holds the worker's atomic byte sink per gid. It is a side map so
+	// Download stays free of pointers, which would make every queue access
+	// require an `or {}` block in V 0.5.3.
+	live       map[string]&transfer.LiveProgress
+	logs       map[string]&transfer.SegmentLog
+	notices    []string
+	started_at map[string]i64
+	ready      bool
 	// session_id identifies this daemon run on the wire (getSessionInfo).
 	// aria2 mints one per process; so do we.
 	session_id string
@@ -239,6 +244,8 @@ pub fn new_manager(secret string, session_path string) &Manager {
 		row_lists:      map[string]RowsCache{}
 		responses:      map[string]ResponseCache{}
 		cancels:        map[string]&transfer.Cancel{}
+		live:           map[string]&transfer.LiveProgress{}
+		logs:           map[string]&transfer.SegmentLog{}
 		started_at:     map[string]i64{}
 		auto_start:     true
 		session_id:     'fluxdl-${os.getpid()}-${i64(time.sys_mono_now())}'

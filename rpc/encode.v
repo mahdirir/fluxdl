@@ -93,6 +93,20 @@ fn (mut b RowBuilder) done() string {
 	return res
 }
 
+// completed_now prefers the live sink while a worker is running. The stored
+// completed field only moves at segment or transfer boundaries.
+fn (mut m Manager) completed_now(gid string) i64 {
+	d := m.downloads[gid]
+	if gid in m.live {
+		mut live := m.live[gid] or { return d.completed }
+		n := live.get()
+		if n > d.completed {
+			return n
+		}
+	}
+	return d.completed
+}
+
 // encode_status is the cache miss path: build the exact tellStatus shape as
 // bytes, so a row with a large path or error message does not allocate a map
 // and a sum-type wrapper for every one of its fields.
@@ -143,17 +157,26 @@ fn encode_status(d Download) string {
 // status_json encodes one row once per version. Callers hold m.mu, so the
 // cache is safe to read and write here.
 fn (mut m Manager) status_json(gid string) string {
-	d := m.downloads[gid]
-	if gid in m.status_cache {
+	mut d := m.downloads[gid]
+	// A live row changes between polls without a version bump, so its cached
+	// bytes would be stale. Only bounded active rows carry a live sink, so
+	// the cache still serves the rest of the queue.
+	has_live := gid in m.live
+	if !has_live && gid in m.status_cache {
 		cached := m.status_cache[gid]
 		if cached.version == d.version {
 			return cached.json
 		}
 	}
+	if has_live {
+		d.completed = m.completed_now(gid)
+	}
 	encoded := encode_status(d)
-	m.status_cache[gid] = StatusCache{
-		version: d.version
-		json:    encoded
+	if !has_live {
+		m.status_cache[gid] = StatusCache{
+			version: d.version
+			json:    encoded
+		}
 	}
 	return encoded
 }
