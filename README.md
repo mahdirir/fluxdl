@@ -77,7 +77,7 @@ interchangeable, and the hot paths are measured rather than assumed.
 | **BitTorrent core** | Bencode, `.torrent` metadata, HTTP trackers, the peer wire protocol, rarest-first piece selection and SHA1 verification of every piece. |
 | **Metalink and checksums** | Metalink 3/4 files, URLs, preferences and chunk hashes, plus `md5`/`sha1`/`sha256` verification of a completed download. |
 | **SFTP** | `sftp://` URLs use an argv-based `sftp` client through a batch file; no shell quoting. |
-| **BitTorrent discovery and seeding** | DHT fallback with saved nodes, PEX, LPD, UDP and multiple HTTP trackers, web seeds, magnet metadata exchange; opt-in seeding with ratio/time limits. |
+| **BitTorrent discovery and seeding** | DHT fallback with saved nodes, PEX, LPD, UDP and multiple HTTP trackers, web seeds, magnet metadata exchange; opt-in seeding with ratio/time limits, a cancellable seed loop with live uploaded/peer counters, and multi-file payload serving. |
 | **Cookies and robots** | A cookie jar on HTTP responses and `robots.txt` checks before a request. A Mozilla cookie file and `.netrc` can be loaded at startup and saved on autosave. HTTP/SOCKS5 proxies and mutual TLS (`certificate`, `private-key`, `ca-certificate`) are supported. |
 | **Config, input files and URI expansion** | aria2-style `--conf` and `--log`, batched `input-file` queues, `force-sequential`, and `{a,b}` / `{1..5}` URI expansion. |
 | **HLS and DASH** | `.m3u8`/`.mpd` URLs fetch playlists and append TS or MP4 segments in order, with variant selection, bounded segments and `.srt` export. |
